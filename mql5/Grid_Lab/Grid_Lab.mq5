@@ -18,7 +18,8 @@ enum ENUM_GRID_DIR
   {
    GRID_BUY_ONLY  = 0,  // Achats seulement
    GRID_SELL_ONLY = 1,  // Ventes seulement
-   GRID_BOTH      = 2   // Les deux (deux paniers indépendants, compte Hedge)
+   GRID_BOTH      = 2,  // Les deux (deux paniers indépendants, compte Hedge)
+   GRID_TREND     = 3   // Suivre la tendance (EMA) : un seul sens à la fois
   };
 
 //====================================================================
@@ -26,7 +27,9 @@ enum ENUM_GRID_DIR
 //====================================================================
 input group "=== Général ==="
 input ulong           InpMagic          = 777001;      // Numéro magique (différent de l'autre EA)
-input ENUM_GRID_DIR   InpDirection      = GRID_BOTH;   // Sens des paniers
+input ENUM_GRID_DIR   InpDirection      = GRID_TREND;  // Sens des paniers
+input ENUM_TIMEFRAMES InpTrendTF        = PERIOD_M15;  // UT de la tendance (mode GRID_TREND)
+input int             InpTrendEMA       = 50;          // EMA de tendance : achats au-dessus, ventes en dessous
 input ENUM_TIMEFRAMES InpATRTimeframe   = PERIOD_M15;  // UT de l'ATR (espacement de la grille)
 input int             InpATRPeriod      = 14;          // Période ATR
 
@@ -36,6 +39,7 @@ input double          InpMultiplier     = 1.5;         // Multiplicateur de lot 
 input double          InpStepATR        = 1.0;         // Espacement entre niveaux = X × ATR
 input double          InpTP_ATR         = 0.5;         // Clôture du panier au prix moyen + X × ATR
 input int             InpMaxLevels      = 10;          // Nombre max d'ordres par panier
+input double          InpMinProfitMoney = 0.0;         // Clôturer aussi dès que le panier gagne X (devise du compte, 0 = désactivé)
 
 input group "=== Protections (mettre 0 pour tester 'comme dans les vidéos') ==="
 input double          InpEquityStopPct  = 0.0;         // Tout fermer si les fonds propres perdent X % (0 = désactivé)
@@ -47,6 +51,7 @@ input bool            InpStopAfterEquityStop = true;   // Arrêter définitiveme
 //====================================================================
 CTrade   g_trade;
 int      g_hATR = INVALID_HANDLE;
+int      g_hEMA = INVALID_HANDLE;
 bool     g_halted = false;
 
 //--- Statistiques de laboratoire
@@ -182,6 +187,20 @@ bool OpenLevel(const ENUM_POSITION_TYPE type, const double lots, const int level
    return ok;
   }
 
+//--- +1 si la dernière bougie clôturée est au-dessus de l'EMA, -1 en dessous, 0 si inconnu
+int TrendDirection()
+  {
+   double ema[];
+   MqlRates r[];
+   ArraySetAsSeries(ema, true);
+   ArraySetAsSeries(r, true);
+   if(CopyBuffer(g_hEMA, 0, 0, 2, ema) != 2 || CopyRates(_Symbol, InpTrendTF, 0, 2, r) != 2)
+      return 0;
+   if(r[1].close > ema[1]) return +1;
+   if(r[1].close < ema[1]) return -1;
+   return 0;
+  }
+
 //====================================================================
 int OnInit()
   {
@@ -201,9 +220,10 @@ int OnInit()
      }
 
    g_hATR = iATR(_Symbol, InpATRTimeframe, InpATRPeriod);
-   if(g_hATR == INVALID_HANDLE)
+   g_hEMA = iMA(_Symbol, InpTrendTF, InpTrendEMA, 0, MODE_EMA, PRICE_CLOSE);
+   if(g_hATR == INVALID_HANDLE || g_hEMA == INVALID_HANDLE)
      {
-      Log("Impossible de créer l'ATR.");
+      Log("Impossible de créer les indicateurs.");
       return INIT_FAILED;
      }
 
@@ -230,6 +250,8 @@ void OnDeinit(const int reason)
   {
    if(g_hATR != INVALID_HANDLE)
       IndicatorRelease(g_hATR);
+   if(g_hEMA != INVALID_HANDLE)
+      IndicatorRelease(g_hEMA);
    Log("===== BILAN DE LABORATOIRE =====");
    Log(StringFormat("Paniers clôturés en gain : %d", g_basketsWon));
    Log(StringFormat("Pire perte latente observée : %.2f %s (%.1f %% du solde)",
@@ -287,38 +309,51 @@ void OnTick()
    double tpDist = InpTP_ATR * atr;
    double totalLots = buys.lots + sells.lots;
 
-   //--- Panier ACHAT
-   if(InpDirection != GRID_SELL_ONLY)
+   //--- Sens autorisé pour OUVRIR un nouveau panier
+   bool allowBuy  = (InpDirection == GRID_BUY_ONLY  || InpDirection == GRID_BOTH);
+   bool allowSell = (InpDirection == GRID_SELL_ONLY || InpDirection == GRID_BOTH);
+   if(InpDirection == GRID_TREND)
      {
-      if(buys.count == 0)
-         OpenLevel(POSITION_TYPE_BUY, NormalizeLot(InpBaseLot), 1, totalLots);
-      else
-         if(bid >= buys.avgPrice + tpDist)
-           {
-            Log(StringFormat("Panier ACHAT clôturé : %d ordres, %.2f lots, résultat latent %.2f", buys.count, buys.lots, buys.netProfit));
-            CloseBasket(POSITION_TYPE_BUY, false);
-            g_basketsWon++;
-           }
-         else
-            if(buys.count < InpMaxLevels && ask <= buys.extremePrice - step)
-               OpenLevel(POSITION_TYPE_BUY, NormalizeLot(buys.lastLot * InpMultiplier), buys.count + 1, totalLots);
+      int trend = TrendDirection();
+      allowBuy  = (trend > 0);
+      allowSell = (trend < 0);
+      //--- Un seul sens à la fois : pas de nouveau panier tant que l'autre est ouvert
+      if(sells.count > 0) allowBuy  = false;
+      if(buys.count  > 0) allowSell = false;
      }
 
-   //--- Panier VENTE
-   if(InpDirection != GRID_BUY_ONLY)
+   //--- Panier ACHAT
+   if(buys.count == 0)
      {
-      if(sells.count == 0)
-         OpenLevel(POSITION_TYPE_SELL, NormalizeLot(InpBaseLot), 1, totalLots);
-      else
-         if(ask <= sells.avgPrice - tpDist)
-           {
-            Log(StringFormat("Panier VENTE clôturé : %d ordres, %.2f lots, résultat latent %.2f", sells.count, sells.lots, sells.netProfit));
-            CloseBasket(POSITION_TYPE_SELL, false);
-            g_basketsWon++;
-           }
-         else
-            if(sells.count < InpMaxLevels && bid >= sells.extremePrice + step)
-               OpenLevel(POSITION_TYPE_SELL, NormalizeLot(sells.lastLot * InpMultiplier), sells.count + 1, totalLots);
+      if(allowBuy)
+         OpenLevel(POSITION_TYPE_BUY, NormalizeLot(InpBaseLot), 1, totalLots);
      }
+   else
+      if(bid >= buys.avgPrice + tpDist || (InpMinProfitMoney > 0.0 && buys.netProfit >= InpMinProfitMoney))
+        {
+         Log(StringFormat("Panier ACHAT clôturé en gain : %d ordres, %.2f lots, résultat %.2f", buys.count, buys.lots, buys.netProfit));
+         CloseBasket(POSITION_TYPE_BUY, false);
+         g_basketsWon++;
+        }
+      else
+         if(buys.count < InpMaxLevels && ask <= buys.extremePrice - step)
+            OpenLevel(POSITION_TYPE_BUY, NormalizeLot(buys.lastLot * InpMultiplier), buys.count + 1, totalLots);
+
+   //--- Panier VENTE
+   if(sells.count == 0)
+     {
+      if(allowSell)
+         OpenLevel(POSITION_TYPE_SELL, NormalizeLot(InpBaseLot), 1, totalLots);
+     }
+   else
+      if(ask <= sells.avgPrice - tpDist || (InpMinProfitMoney > 0.0 && sells.netProfit >= InpMinProfitMoney))
+        {
+         Log(StringFormat("Panier VENTE clôturé en gain : %d ordres, %.2f lots, résultat %.2f", sells.count, sells.lots, sells.netProfit));
+         CloseBasket(POSITION_TYPE_SELL, false);
+         g_basketsWon++;
+        }
+      else
+         if(sells.count < InpMaxLevels && bid >= sells.extremePrice + step)
+            OpenLevel(POSITION_TYPE_SELL, NormalizeLot(sells.lastLot * InpMultiplier), sells.count + 1, totalLots);
   }
 //+------------------------------------------------------------------+

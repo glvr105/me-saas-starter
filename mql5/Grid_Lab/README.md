@@ -5,7 +5,8 @@ Reproduction **générique** du type de robot vu sur les réseaux sociaux (empil
 **Verrou :** fonctionne uniquement dans le testeur de stratégie ou sur un compte **démo**. Aucun paramètre ne le débloque en réel.
 
 ## Fonctionnement
-- Ouvre un premier ordre (achat et/ou vente) de `InpBaseLot`.
+- Ouvre un premier ordre de `InpBaseLot`. Par défaut (`GRID_TREND`) : achat seulement si le prix M15 est au-dessus de l'EMA 50, vente seulement en dessous, un seul sens à la fois.
+- `InpMinProfitMoney` > 0 : ferme aussi le panier dès qu'il gagne ce montant.
 - Si le prix va contre le panier de `InpStepATR × ATR`, ouvre un nouvel ordre de lot `dernier lot × InpMultiplier`.
 - Ferme tout le panier quand le prix revient au **prix moyen + `InpTP_ATR × ATR`**.
 - Aucun stop-loss par ordre (comme dans les vidéos).
