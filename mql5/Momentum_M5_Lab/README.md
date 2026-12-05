@@ -18,7 +18,8 @@
    - chaque position est fermée dès qu'elle gagne **10 $** ;
    - **toutes** les positions sont fermées dès que leur gain **total** atteint **30 $**.
 6. **Le lot grossit avec le solde** : 0,10 lot à 1 000 $, 0,20 à 2 000 $… et rétrécit si le compte baisse.
-7. **Garde-fous :** perte totale possible plafonnée à un % du solde (le robot ouvre moins de positions si besoin), spread maximal, 30 s entre deux entrées, stop du jour à −3 %.
+7. **Objectif du jour :** dès que le résultat du jour atteint **+100** (gains clôturés + positions en cours), il ferme tout et s'arrête jusqu'au lendemain.
+8. **Garde-fous :** perte totale possible plafonnée à un % du solde (le robot ouvre moins de positions si besoin), spread maximal, 30 s entre deux entrées, stop du jour à −3 %.
 
 ## Installation
 1. MT5 : **Fichier → Ouvrir le dossier des données** → `MQL5/Experts/` → y copier `Momentum_M5_Lab.mq5`.
@@ -52,6 +53,7 @@
 | `InpStopLossPips` | 30 | 30 | Stop en pips (mode fixe) |
 | `InpTakeProfitMoney` | 10 | 10 | Gain qui ferme une position (0 = désactivé) |
 | `InpBasketProfitMoney` | 30 | 30 | Gain total qui ferme tout (0 = désactivé) |
+| `InpDailyTargetMoney` | 100 | 100 | Objectif du jour : à +100, tout fermer et reprendre le lendemain |
 | `InpDailyLossPct` | 3 | 3 | Stop du jour en % du solde |
 | `InpMaxTradesPerDay` | 0 | 0 | Trades par jour (0 = illimité) |
 

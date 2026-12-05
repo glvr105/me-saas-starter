@@ -56,6 +56,7 @@ input double          InpTakeProfitMoney   = 10.0;      // Clôturer UNE positio
 input double          InpBasketProfitMoney = 30.0;      // Clôturer TOUTES les positions dès que leur gain TOTAL atteint X (0 = désactivé)
 
 input group "=== Limites journalières ==="
+input double          InpDailyTargetMoney  = 100.0;     // Objectif du jour : dès +X (clôturé + en cours), tout fermer et arrêter jusqu'au lendemain (0 = désactivé)
 input double          InpDailyLossPct      = 3.0;       // Stop du jour après -X % du solde (0 = désactivé)
 input int             InpMaxTradesPerDay   = 0;         // Trades max par jour (0 = illimité)
 
@@ -67,6 +68,7 @@ double   g_pip = 0.0;
 int      g_hATR = INVALID_HANDLE;
 datetime g_lastEntry = 0;
 string   g_lastRefusal = "";
+datetime g_targetDay = 0;          // jour où l'objectif a été atteint
 
 //====================================================================
 void Log(const string msg) { Print("[MomentumLab] ", msg); }
@@ -257,6 +259,36 @@ void OnTick()
       dir = isBuy ? +1 : -1;
       if(bestEntry == 0.0 || (isBuy && open > bestEntry) || (!isBuy && open < bestEntry))
          bestEntry = open;
+     }
+
+   //--- Objectif du jour : résultat clôturé du jour + gain en cours >= objectif -> tout fermer, pause jusqu'à demain
+   if(InpDailyTargetMoney > 0.0)
+     {
+      datetime now = TimeCurrent();
+      datetime today = (datetime)((long)now - ((long)now % 86400));
+      if(g_targetDay == today && count == 0)
+         return;                                   // objectif déjà atteint aujourd'hui
+      double dayPnl; int dayTrades;
+      GetDayStats(dayPnl, dayTrades);
+      if(dayPnl + basketProfit >= InpDailyTargetMoney)
+        {
+         if(count > 0)
+           {
+            for(int i = PositionsTotal() - 1; i >= 0; i--)
+              {
+               ulong t = PositionGetTicket(i);
+               if(t == 0) continue;
+               if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+               if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+               g_trade.PositionClose(t);
+              }
+           }
+         if(g_targetDay != today)
+            Log(StringFormat("OBJECTIF DU JOUR ATTEINT : %.2f >= %.2f %s. Positions fermées, reprise demain.",
+                             dayPnl + basketProfit, InpDailyTargetMoney, AccountInfoString(ACCOUNT_CURRENCY)));
+         g_targetDay = today;
+         return;
+        }
      }
 
    //--- Gain TOTAL atteint : on ferme tout le panier
