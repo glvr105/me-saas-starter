@@ -18,6 +18,11 @@
    - **Élan** : la version d'origine (la bougie en cours bouge d'au moins 5 pips).
    **Il étudie la dernière bougie** (`InpUseCandleConfirm`) : il faut une englobante, une pin bar ou une bougie de force dans le sens du trade. Une seule rafale par bougie M5.
    **Filtre RSI :** pas d'achat si le RSI M5 est au-dessus de 70 (déjà trop monté), pas de vente s'il est sous 30 (déjà trop baissé).
+   **Il attend la clôture de la bougie** (`InpWaitBarClose`) : aucune décision en cours de bougie.
+   **Il analyse le marché comme un trader :**
+   - **pics et liquidations** : une bougie anormale (amplitude > 2,5 × ATR ou volume > 2,5 × la moyenne) est classée — liquidation des acheteurs (longue mèche basse), liquidation des vendeurs (longue mèche haute), rehausse brutale, chute brutale — puis le robot fait une pause de 3 bougies ;
+   - **volume** : la bougie de signal doit avoir au moins le volume moyen (participation réelle) ;
+   - **niveaux** : pas d'achat juste sous le plus haut des 30 dernières bougies (résistance), pas de vente juste au-dessus du plus bas (support), sauf s'il est déjà cassé.
 2. **Il ouvre une rafale de 5 positions d'un coup**, toutes dans le même sens. Jamais d'achat et de vente en même temps.
 3. **Si l'élan continue**, il ajoute des positions (jusqu'à 10), seulement si le prix a encore avancé de 5 pips en sa faveur. **Il ne rajoute jamais sur une position perdante.**
 4. **Chaque position a son stop-loss** dès l'ouverture : 1,5 × l'ATR M5 (il s'adapte à l'agitation du marché).
@@ -47,6 +52,12 @@
 | `InpStrategy` | Pullback EMA | Pullback EMA | Stratégie d'entrée (Élan, Pullback EMA, VWAP, Bollinger + RSI, Consensus) |
 | `InpUseCandleConfirm` | true | true | Bougie de confirmation exigée |
 | `InpBBPeriod` / `InpBBDeviation` | 20 / 2 | 20 / 2 | Réglages des bandes de Bollinger |
+| `InpWaitBarClose` | true | true | Décider seulement à la clôture d'une bougie |
+| `InpUseSpikeFilter` | true | true | Détection des pics / liquidations + pause |
+| `InpSpikeATR` / `InpSpikeVolMult` | 2,5 / 2,5 | 2,5 / 2,5 | Seuils d'une bougie anormale (amplitude en ATR, volume en × moyenne) |
+| `InpSpikePauseBars` | 3 | 3 | Bougies de pause après un pic |
+| `InpUseVolumeConfirm` | true | true | Volume de la bougie de signal >= moyenne |
+| `InpUseRoomCheck` / `InpSRLookback` / `InpMinRoomATR` | true / 30 / 1,0 | true / 30 / 1,0 | Espace minimum avant la résistance ou le support |
 | `InpMomentumPips` | 5 | 5 | Mouvement minimum de la bougie pour entrer |
 | `InpUseRSIFilter` | true | true | Filtre d'entrée RSI activé |
 | `InpRSIPeriod` | 14 | 14 | Période du RSI |
@@ -93,6 +104,9 @@ Stop du jour atteint · plafond de risque · spread trop large · maximum de pos
 
 ## D'où viennent ces stratégies
 Ce sont les approches les plus souvent présentées pour le scalping M5 (pullback sur EMA, VWAP, Bollinger + RSI, figures de bougies). Aucune n'a de résultats vérifiés de façon indépendante : les chiffres publiés sur TradingView, MQL5 ou YouTube sont auto-déclarés. Seuls vos propres tests comptent.
+
+## Ce que l'analyse ne voit pas
+MT5 ne donne pas les vraies liquidations des plateformes crypto ni le vrai volume échangé : sur un CFD, le « volume » est un nombre de ticks (de variations de prix). Le robot **déduit** une liquidation probable de la forme de la bougie et de l'activité ; ce n'est pas une certitude.
 
 ## Limites honnêtes
 - Ouvrir 5 positions de 0,10 lot revient à ouvrir **une position de 0,50 lot** : gains et pertes sont multipliés de la même façon.

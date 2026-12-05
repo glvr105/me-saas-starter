@@ -47,7 +47,18 @@ input ENUM_ENTRY_STRAT InpStrategy        = STRAT_EMA_PULLBACK; // Stratégie d'
 input bool            InpUseCandleConfirm  = true;      // Exiger une bougie de confirmation (englobante ou pin bar) dans le sens du trade
 input int             InpBBPeriod          = 20;        // Bollinger : période
 input double          InpBBDeviation       = 2.0;       // Bollinger : écart-type
-input double          InpMomentumPips      = 5.0;       // Entrée si la bougie en cours a bougé d'au moins X pips depuis son ouverture
+input double          InpMomentumPips      = 5.0;       // Mode Élan : la bougie a bougé d'au moins X pips (clôturée si InpWaitBarClose)
+
+input group "=== Analyse du marché (comme un trader) ==="
+input bool            InpWaitBarClose      = true;      // Décider uniquement à la CLÔTURE d'une bougie (jamais en cours de bougie)
+input bool            InpUseSpikeFilter    = true;      // Détecter rehausses/chutes brutales et liquidations, puis faire une pause
+input double          InpSpikeATR          = 2.5;       // Bougie anormale si son amplitude dépasse X × ATR
+input double          InpSpikeVolMult      = 2.5;       // ...ou si son volume (ticks) dépasse X × la moyenne de 20 bougies
+input int             InpSpikePauseBars    = 3;         // Pause de N bougies après une bougie anormale
+input bool            InpUseVolumeConfirm  = true;      // La bougie de signal doit avoir un volume >= la moyenne
+input bool            InpUseRoomCheck      = true;      // Vérifier l'espace jusqu'à la résistance (achat) / au support (vente)
+input int             InpSRLookback        = 30;        // Bougies pour le plus haut / plus bas récent
+input double          InpMinRoomATR        = 1.0;       // Espace minimum en ATR avant résistance / support
 input bool            InpUseRSIFilter      = true;      // Filtre RSI : pas d'achat si RSI trop haut, pas de vente si RSI trop bas
 input int             InpRSIPeriod         = 14;        // Période du RSI (UT suivie)
 input double          InpRSIOverbought     = 70.0;      // Pas d'ACHAT si le RSI est au-dessus (déjà trop monté)
@@ -86,6 +97,9 @@ int      g_hATR = INVALID_HANDLE;
 int      g_hRSI = INVALID_HANDLE;
 int      g_hEMA9 = INVALID_HANDLE, g_hEMA20 = INVALID_HANDLE, g_hEMA21 = INVALID_HANDLE;
 int      g_hEMA50M15 = INVALID_HANDLE, g_hBB = INVALID_HANDLE;
+datetime g_lastEvalBar = 0;        // dernière bougie clôturée analysée pour une entrée
+datetime g_lastAnalyzedBar = 0;    // dernière bougie passée à l'analyse des pics
+datetime g_spikePauseUntil = 0;    // pas d'entrée avant cette heure (après un pic / une liquidation)
 datetime g_lastSignalBar = 0;      // une seule rafale par bougie pour les stratégies sur bougie clôturée
 datetime g_lastEntry = 0;
 string   g_lastRefusal = "";
@@ -322,6 +336,114 @@ int StrategySignal(string &why)
   }
 
 //--- Lecture de la dernière bougie clôturée : englobante ou pin bar dans le sens du trade
+//====================================================================
+//              ANALYSE DU CONTEXTE (pics, liquidations, volume, niveaux)
+//====================================================================
+//--- Moyenne du volume (ticks) des bougies 2..21
+double AvgVolume(const MqlRates &r[], const int from, const int count)
+  {
+   double sum = 0.0;
+   int n = 0;
+   for(int i = from; i < from + count && i < ArraySize(r); i++)
+     {
+      sum += (double)r[i].tick_volume;
+      n++;
+     }
+   return (n > 0) ? sum / n : 0.0;
+  }
+
+//--- Analyse la dernière bougie clôturée : pic de prix, chute, liquidation. Lance une pause si anormale.
+void AnalyzeLastBar()
+  {
+   datetime bar0 = iTime(_Symbol, InpTF, 0);
+   if(bar0 == 0 || bar0 == g_lastAnalyzedBar)
+      return;
+   g_lastAnalyzedBar = bar0;
+   if(!InpUseSpikeFilter)
+      return;
+
+   MqlRates r[];
+   ArraySetAsSeries(r, true);
+   double atr[];
+   if(CopyRates(_Symbol, InpTF, 0, 23, r) != 23 || !Buf(g_hATR, 0, 3, atr) || atr[2] <= 0.0)
+      return;
+
+   double range  = r[1].high - r[1].low;
+   double body   = MathAbs(r[1].close - r[1].open);
+   double upWick = r[1].high - MathMax(r[1].open, r[1].close);
+   double loWick = MathMin(r[1].open, r[1].close) - r[1].low;
+   double avgVol = AvgVolume(r, 2, 20);
+   double volX   = (avgVol > 0.0) ? (double)r[1].tick_volume / avgVol : 0.0;
+   double rangeX = range / atr[2];                 // comparée à l'ATR AVANT cette bougie
+
+   bool bigRange = rangeX >= InpSpikeATR;
+   bool bigVol   = volX >= InpSpikeVolMult && rangeX >= 1.5;
+   if(!bigRange && !bigVol)
+      return;
+
+   string kind;
+   if(range > 0.0 && loWick >= 0.5 * range)
+      kind = "LIQUIDATION PROBABLE DES ACHETEURS (longue mèche basse : chute brutale puis rachat)";
+   else
+      if(range > 0.0 && upWick >= 0.5 * range)
+         kind = "LIQUIDATION PROBABLE DES VENDEURS (longue mèche haute : envolée puis rejet)";
+      else
+         if(r[1].close > r[1].open && body >= 0.6 * range)
+            kind = "REHAUSSE BRUTALE (grande bougie haussière)";
+         else
+            if(r[1].close < r[1].open && body >= 0.6 * range)
+               kind = "CHUTE BRUTALE (grande bougie baissière)";
+            else
+               kind = "BOUGIE ANORMALE (forte volatilité sans direction claire)";
+
+   g_spikePauseUntil = bar0 + (datetime)(InpSpikePauseBars * PeriodSeconds(InpTF));
+   Log(StringFormat("ANALYSE : %s | amplitude %.1f × ATR, volume %.1f × moyenne. Pause de %d bougie(s), reprise à %s.",
+                    kind, rangeX, volX, InpSpikePauseBars, TimeToString(g_spikePauseUntil, TIME_MINUTES)));
+  }
+
+//--- Volume de la bougie de signal suffisant ? Espace suffisant jusqu'au niveau opposé ?
+bool ContextConfirms(const int dir, const double entry, string &why, string &reason)
+  {
+   MqlRates r[];
+   ArraySetAsSeries(r, true);
+   double atr[];
+   int need = MathMax(InpSRLookback, 21) + 2;
+   if(CopyRates(_Symbol, InpTF, 0, need, r) != need || !Buf(g_hATR, 0, 2, atr) || atr[1] <= 0.0)
+     {
+      reason = "données insuffisantes pour l'analyse.";
+      return false;
+     }
+
+   if(InpUseVolumeConfirm)
+     {
+      double avgVol = AvgVolume(r, 2, 20);
+      if(avgVol > 0.0 && (double)r[1].tick_volume < avgVol)
+        {
+         reason = StringFormat("volume de la bougie de signal faible (%.0f < moyenne %.0f) : peu de participation.",
+                               (double)r[1].tick_volume, avgVol);
+         return false;
+        }
+      why += ", volume ok";
+     }
+
+   if(InpUseRoomCheck)
+     {
+      double level = (dir > 0) ? r[2].high : r[2].low;
+      for(int i = 2; i <= InpSRLookback + 1 && i < need; i++)
+         level = (dir > 0) ? MathMax(level, r[i].high) : MathMin(level, r[i].low);
+      double room = (dir > 0) ? level - entry : entry - level;
+      //--- room <= 0 : le prix a déjà cassé le niveau (cassure) -> autorisé
+      if(room > 0.0 && room < InpMinRoomATR * atr[1])
+        {
+         reason = StringFormat("%s trop proche (%.2f, à %.1f × ATR) : peu de place pour gagner.",
+                               (dir > 0 ? "résistance" : "support"), level, room / atr[1]);
+         return false;
+        }
+      why += (room <= 0.0) ? ", cassure du niveau" : ", espace ok";
+     }
+   return true;
+  }
+
 bool CandleConfirms(const int dir, string &pattern)
   {
    MqlRates r[];
@@ -517,10 +639,29 @@ void OnTick()
       return;
      }
 
-   //--- 2. Conditions d'entrée
+   //--- 2. Analyse de la bougie qui vient de se clôturer (pics, liquidations)
+   AnalyzeLastBar();
+
+   //--- Décision uniquement à la clôture d'une bougie
+   if(InpWaitBarClose)
+     {
+      datetime bar0 = iTime(_Symbol, InpTF, 0);
+      if(bar0 == g_lastEvalBar)
+         return;
+      g_lastEvalBar = bar0;
+     }
+
+   //--- Pause après une bougie anormale
+   if(TimeCurrent() < g_spikePauseUntil)
+     {
+      Refuse("pause après une bougie anormale (pic / liquidation) : on laisse le marché se calmer.");
+      return;
+     }
+
+   //--- Conditions d'entrée
    if(count >= InpMaxPositions)
       return;
-   if(TimeCurrent() - g_lastEntry < InpCooldownSeconds)
+   if(!InpWaitBarClose && TimeCurrent() - g_lastEntry < InpCooldownSeconds)
       return;
 
    double pnl; int trades;
@@ -561,10 +702,11 @@ void OnTick()
      }
 
    //--- Élan de la bougie en cours
-   double barOpen = iOpen(_Symbol, InpTF, 0);
+   int    sh = InpWaitBarClose ? 1 : 0;           // bougie clôturée ou bougie en cours
+   double barOpen = iOpen(_Symbol, InpTF, sh);
    if(barOpen <= 0.0)
       return;
-   double move = bid - barOpen;
+   double move = (InpWaitBarClose ? iClose(_Symbol, InpTF, 1) : bid) - barOpen;
    int momentum = 0;
    if(move >= InpMomentumPips * g_pip)
       momentum = +1;
@@ -602,24 +744,37 @@ void OnTick()
       why += ", " + pattern;
      }
 
+   //--- Analyse du contexte : volume et espace jusqu'à la résistance / au support
+   if(count == 0 && (InpUseVolumeConfirm || InpUseRoomCheck))
+     {
+      string reason = "";
+      if(!ContextConfirms(signal, (signal > 0 ? ask : bid), why, reason))
+        {
+         Refuse(StringFormat("%s (%s) : %s", (signal > 0 ? "ACHAT" : "VENTE"), why, reason));
+         g_lastSignalBar = iTime(_Symbol, InpTF, 0);
+         return;
+        }
+     }
+
    //--- Filtre RSI : ne pas acheter un marché déjà trop monté, ni vendre un marché déjà trop baissé
    if(InpUseRSIFilter)
      {
       double rsi[];
       ArraySetAsSeries(rsi, true);
-      if(CopyBuffer(g_hRSI, 0, 0, 1, rsi) != 1)
+      if(CopyBuffer(g_hRSI, 0, 0, 2, rsi) != 2)
         {
          Refuse("RSI pas encore disponible.");
          return;
         }
-      if(signal > 0 && rsi[0] >= InpRSIOverbought)
+      double rv = rsi[InpWaitBarClose ? 1 : 0];
+      if(signal > 0 && rv >= InpRSIOverbought)
         {
-         Refuse(StringFormat("ACHAT refusé : RSI %.1f >= %.1f (zone de surachat, fin de mouvement possible).", rsi[0], InpRSIOverbought));
+         Refuse(StringFormat("ACHAT refusé : RSI %.1f >= %.1f (zone de surachat, fin de mouvement possible).", rv, InpRSIOverbought));
          return;
         }
-      if(signal < 0 && rsi[0] <= InpRSIOversold)
+      if(signal < 0 && rv <= InpRSIOversold)
         {
-         Refuse(StringFormat("VENTE refusée : RSI %.1f <= %.1f (zone de survente, fin de mouvement possible).", rsi[0], InpRSIOversold));
+         Refuse(StringFormat("VENTE refusée : RSI %.1f <= %.1f (zone de survente, fin de mouvement possible).", rv, InpRSIOversold));
          return;
         }
      }
