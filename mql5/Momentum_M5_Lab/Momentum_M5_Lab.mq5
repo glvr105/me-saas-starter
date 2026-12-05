@@ -35,6 +35,10 @@ input double          InpPipSize           = 0.0;       // Taille d'un pip en pr
 input group "=== Entrée (élan de la bougie) ==="
 input ENUM_TIMEFRAMES InpTF                = PERIOD_M5; // Unité de temps de la bougie suivie
 input double          InpMomentumPips      = 5.0;       // Entrée si la bougie en cours a bougé d'au moins X pips depuis son ouverture
+input bool            InpUseRSIFilter      = true;      // Filtre RSI : pas d'achat si RSI trop haut, pas de vente si RSI trop bas
+input int             InpRSIPeriod         = 14;        // Période du RSI (UT suivie)
+input double          InpRSIOverbought     = 70.0;      // Pas d'ACHAT si le RSI est au-dessus (déjà trop monté)
+input double          InpRSIOversold       = 30.0;      // Pas de VENTE si le RSI est en dessous (déjà trop baissé)
 input double          InpMaxSpreadPips     = 5.0;       // Pas d'entrée si le spread dépasse X pips
 input int             InpCooldownSeconds   = 30;        // Délai minimum entre deux entrées (secondes)
 
@@ -66,6 +70,7 @@ input int             InpMaxTradesPerDay   = 0;         // Trades max par jour (
 CTrade   g_trade;
 double   g_pip = 0.0;
 int      g_hATR = INVALID_HANDLE;
+int      g_hRSI = INVALID_HANDLE;
 datetime g_lastEntry = 0;
 string   g_lastRefusal = "";
 datetime g_targetDay = 0;          // jour où l'objectif a été atteint
@@ -197,6 +202,12 @@ int OnInit()
 
    g_pip = DetectPip();
    g_hATR = iATR(_Symbol, InpTF, InpATRPeriod);
+   g_hRSI = iRSI(_Symbol, InpTF, InpRSIPeriod, PRICE_CLOSE);
+   if(g_hRSI == INVALID_HANDLE || InpRSIPeriod < 2 || InpRSIOversold >= InpRSIOverbought)
+     {
+      Log("RSI invalide (période >= 2 et seuil bas < seuil haut).");
+      return INIT_PARAMETERS_INCORRECT;
+     }
    if(g_hATR == INVALID_HANDLE)
      {
       Log("Impossible de créer l'ATR.");
@@ -222,6 +233,8 @@ void OnDeinit(const int reason)
   {
    if(g_hATR != INVALID_HANDLE)
       IndicatorRelease(g_hATR);
+   if(g_hRSI != INVALID_HANDLE)
+      IndicatorRelease(g_hRSI);
    Log("EA arrêté.");
   }
 
@@ -363,6 +376,28 @@ void OnTick()
          signal = -1;
    if(signal == 0)
       return;
+
+   //--- Filtre RSI : ne pas acheter un marché déjà trop monté, ni vendre un marché déjà trop baissé
+   if(InpUseRSIFilter)
+     {
+      double rsi[];
+      ArraySetAsSeries(rsi, true);
+      if(CopyBuffer(g_hRSI, 0, 0, 1, rsi) != 1)
+        {
+         Refuse("RSI pas encore disponible.");
+         return;
+        }
+      if(signal > 0 && rsi[0] >= InpRSIOverbought)
+        {
+         Refuse(StringFormat("ACHAT refusé : RSI %.1f >= %.1f (zone de surachat, fin de mouvement possible).", rsi[0], InpRSIOverbought));
+         return;
+        }
+      if(signal < 0 && rsi[0] <= InpRSIOversold)
+        {
+         Refuse(StringFormat("VENTE refusée : RSI %.1f <= %.1f (zone de survente, fin de mouvement possible).", rsi[0], InpRSIOversold));
+         return;
+        }
+     }
 
    //--- Positions multiples : même sens, et seulement si le prix a encore avancé (jamais d'ajout en perte)
    if(count > 0)

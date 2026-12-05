@@ -11,6 +11,7 @@
 
 ## Ce que fait le robot, simplement
 1. **Il regarde la bougie M5 en cours, à chaque tick.** Si elle a monté d'au moins 5 pips depuis son ouverture, il achète ; si elle a baissé d'au moins 5 pips, il vend.
+   **Filtre RSI :** pas d'achat si le RSI M5 est au-dessus de 70 (déjà trop monté), pas de vente s'il est sous 30 (déjà trop baissé).
 2. **Il ouvre une rafale de 5 positions d'un coup**, toutes dans le même sens. Jamais d'achat et de vente en même temps.
 3. **Si l'élan continue**, il ajoute des positions (jusqu'à 10), seulement si le prix a encore avancé de 5 pips en sa faveur. **Il ne rajoute jamais sur une position perdante.**
 4. **Chaque position a son stop-loss** dès l'ouverture : 1,5 × l'ATR M5 (il s'adapte à l'agitation du marché).
@@ -38,6 +39,10 @@
 | `InpPipSize` | 0 (auto) | 0 | Taille d'un pip : or 0,10, BTC 1,00 |
 | `InpTF` | M5 | M5 | Bougie suivie |
 | `InpMomentumPips` | 5 | 5 | Mouvement minimum de la bougie pour entrer |
+| `InpUseRSIFilter` | true | true | Filtre d'entrée RSI activé |
+| `InpRSIPeriod` | 14 | 14 | Période du RSI |
+| `InpRSIOverbought` | 70 | 70 | Pas d'achat au-dessus |
+| `InpRSIOversold` | 30 | 30 | Pas de vente en dessous |
 | `InpMaxSpreadPips` | 5 | **40** | Spread maximum accepté (le spread BTC dépasse souvent 5 pips) |
 | `InpCooldownSeconds` | 30 | 30 | Délai entre deux entrées |
 | `InpMaxPositions` | 10 | 10 | Positions ouvertes maximum |
