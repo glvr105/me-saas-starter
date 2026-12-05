@@ -57,7 +57,7 @@ input double          InpBasketProfitMoney = 30.0;      // Clôturer TOUTES les 
 
 input group "=== Limites journalières ==="
 input double          InpDailyLossPct      = 3.0;       // Stop du jour après -X % du solde (0 = désactivé)
-input int             InpMaxTradesPerDay   = 100;       // Trades max par jour (0 = illimité)
+input int             InpMaxTradesPerDay   = 0;         // Trades max par jour (0 = illimité)
 
 //====================================================================
 //                      VARIABLES GLOBALES
