@@ -15,6 +15,12 @@
 
 #include <Trade\Trade.mqh>
 
+enum ENUM_SL_MODE
+  {
+   SL_ATR        = 0,   // Adapté à la volatilité (multiple de l'ATR)
+   SL_FIXED_PIPS = 1    // Fixe en pips
+  };
+
 //====================================================================
 //                         PARAMÈTRES
 //====================================================================
@@ -38,7 +44,10 @@ input double          InpAddStepPips       = 5.0;       // Ajout seulement si le
 
 input group "=== Sorties ==="
 input double          InpLots              = 0.01;      // Taille de chaque position (lots)
-input double          InpStopLossPips      = 10.0;      // Stop-loss fixe (pips), posé à l'ouverture
+input ENUM_SL_MODE    InpSLMode            = SL_ATR;    // Mode du stop-loss
+input double          InpSL_ATR            = 1.5;       // Mode ATR : stop = X × ATR (bougie clôturée de l'UT suivie)
+input int             InpATRPeriod         = 14;        // Mode ATR : période de l'ATR
+input double          InpStopLossPips      = 30.0;      // Mode fixe : stop-loss en pips
 input double          InpTakeProfitMoney   = 1.0;       // Clôturer une position dès qu'elle gagne X (devise du compte)
 
 input group "=== Limites journalières ==="
@@ -50,6 +59,7 @@ input int             InpMaxTradesPerDay   = 100;       // Trades max par jour (
 //====================================================================
 CTrade   g_trade;
 double   g_pip = 0.0;
+int      g_hATR = INVALID_HANDLE;
 datetime g_lastEntry = 0;
 string   g_lastRefusal = "";
 
@@ -102,14 +112,26 @@ double NormalizeLot(double lots)
    return NormalizeDouble(lots, digits);
   }
 
-//--- Perte en devise du compte si le SL est touché, pour un lot donné
-double LossAtSL(const double lots)
+//--- Distance du stop-loss en prix (0 si l'ATR n'est pas encore disponible)
+double StopDistance()
+  {
+   if(InpSLMode == SL_FIXED_PIPS)
+      return InpStopLossPips * g_pip;
+   double atr[];
+   ArraySetAsSeries(atr, true);
+   if(CopyBuffer(g_hATR, 0, 0, 2, atr) != 2 || atr[1] <= 0.0)
+      return 0.0;
+   return InpSL_ATR * atr[1];
+  }
+
+//--- Perte en devise du compte si le SL est touché, pour une distance et un lot donnés
+double LossAtSL(const double dist, const double lots)
   {
    double tickSize  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
    if(tickSize <= 0.0)
       return 0.0;
-   return InpStopLossPips * g_pip / tickSize * tickValue * lots;
+   return dist / tickSize * tickValue * lots;
   }
 
 //--- Résultat clôturé du jour et nombre d'entrées du jour (cet EA uniquement)
@@ -144,7 +166,7 @@ int OnInit()
       Log("ARRÊT : compte RÉEL détecté et InpAllowReal = false.");
       return INIT_FAILED;
      }
-   if(InpLots <= 0.0 || InpStopLossPips <= 0.0 || InpTakeProfitMoney <= 0.0 ||
+   if(InpLots <= 0.0 || InpStopLossPips <= 0.0 || InpSL_ATR <= 0.0 || InpATRPeriod < 1 || InpTakeProfitMoney <= 0.0 ||
       InpMomentumPips <= 0.0 || InpMaxPositions < 1 || InpAddStepPips <= 0.0)
      {
       Log("Paramètres invalides (valeurs strictement positives attendues).");
@@ -152,26 +174,34 @@ int OnInit()
      }
 
    g_pip = DetectPip();
+   g_hATR = iATR(_Symbol, InpTF, InpATRPeriod);
+   if(g_hATR == INVALID_HANDLE)
+     {
+      Log("Impossible de créer l'ATR.");
+      return INIT_FAILED;
+     }
    g_trade.SetExpertMagicNumber(InpMagic);
    g_trade.SetDeviationInPoints(100);
    g_trade.SetTypeFillingBySymbol(_Symbol);
    g_trade.LogLevel(LOG_LEVEL_ERRORS);
 
    double lots   = NormalizeLot(InpLots);
-   double loss   = LossAtSL(lots);
-   double spread = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
    string cur    = AccountInfoString(ACCOUNT_CURRENCY);
-   Log(StringFormat("Démarrage sur %s | 1 pip = %.5f | SL %.1f pips = %.2f de prix ≈ perte %.2f %s par position de %.2f lot",
-                    _Symbol, g_pip, InpStopLossPips, InpStopLossPips * g_pip, loss, cur, lots));
-   Log(StringFormat("Gain visé %.2f %s par position | spread actuel %.1f pips | jusqu'à %d positions -> perte max si tous les SL sont touchés ≈ %.2f %s",
-                    InpTakeProfitMoney, cur, spread / g_pip, InpMaxPositions, loss * InpMaxPositions, cur));
-   if(InpTakeProfitMoney < loss)
-      Log(StringFormat("ATTENTION : gain visé (%.2f) < perte au SL (%.2f). Il faut gagner plus de %.0f %% des trades juste pour être à zéro (hors frais).",
-                       InpTakeProfitMoney, loss, 100.0 * loss / (loss + InpTakeProfitMoney)));
+   if(InpSLMode == SL_FIXED_PIPS)
+      Log(StringFormat("Démarrage sur %s | 1 pip = %.5f | SL fixe %.1f pips ≈ perte %.2f %s par position de %.2f lot | gain visé %.2f %s",
+                       _Symbol, g_pip, InpStopLossPips, LossAtSL(InpStopLossPips * g_pip, lots), cur, lots, InpTakeProfitMoney, cur));
+   else
+      Log(StringFormat("Démarrage sur %s | 1 pip = %.5f | SL = %.1f × ATR(%d) %s, variable selon la volatilité | gain visé %.2f %s",
+                       _Symbol, g_pip, InpSL_ATR, InpATRPeriod, EnumToString(InpTF), InpTakeProfitMoney, cur));
    return INIT_SUCCEEDED;
   }
 
-void OnDeinit(const int reason) { Log("EA arrêté."); }
+void OnDeinit(const int reason)
+  {
+   if(g_hATR != INVALID_HANDLE)
+      IndicatorRelease(g_hATR);
+   Log("EA arrêté.");
+  }
 
 //====================================================================
 void OnTick()
@@ -235,13 +265,18 @@ void OnTick()
      }
 
    //--- Le SL doit être plus large que le spread et la distance minimale du courtier
-   double slDist  = InpStopLossPips * g_pip;
+   double slDist  = StopDistance();
+   if(slDist <= 0.0)
+     {
+      Refuse("ATR pas encore disponible.");
+      return;
+     }
    double minDist = MathMax((double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL),
                             (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL)) * _Point;
    if(slDist <= spread + minDist)
      {
-      Refuse(StringFormat("SL de %.1f pips (%.2f) trop petit face au spread (%.2f) : il serait touché immédiatement. Augmentez InpStopLossPips ou InpPipSize.",
-                          InpStopLossPips, slDist, spread));
+      Refuse(StringFormat("SL de %.1f pips (%.2f) trop petit face au spread (%.2f) : il serait touché immédiatement. Augmentez le stop.",
+                          slDist / g_pip, slDist, spread));
       return;
      }
 
@@ -289,9 +324,15 @@ void OnTick()
                           : g_trade.Sell(lots, _Symbol, 0.0, sl, 0.0, "MomentumLab");
    g_lastEntry = TimeCurrent();
    if(ok)
-      Log(StringFormat("%s %.2f lot à %.2f | SL %.2f | élan bougie %.1f pips | position %d/%d",
-                       (signal > 0 ? "ACHAT" : "VENTE"), lots, g_trade.ResultPrice(), sl,
-                       move / g_pip, count + 1, InpMaxPositions));
+     {
+      double loss = LossAtSL(slDist, lots);
+      Log(StringFormat("%s %.2f lot à %.2f | SL %.2f (%.1f pips, perte possible %.2f) | gain visé %.2f | élan %.1f pips | position %d/%d",
+                       (signal > 0 ? "ACHAT" : "VENTE"), lots, g_trade.ResultPrice(), sl, slDist / g_pip, loss,
+                       InpTakeProfitMoney, move / g_pip, count + 1, InpMaxPositions));
+      if(InpTakeProfitMoney < loss)
+         Log(StringFormat("   Rappel : perte possible (%.2f) > gain visé (%.2f) -> il faut gagner plus de %.0f %% des trades (hors frais).",
+                          loss, InpTakeProfitMoney, 100.0 * loss / (loss + InpTakeProfitMoney)));
+     }
    else
       Log(StringFormat("Ordre refusé (code %u : %s)", g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription()));
   }
