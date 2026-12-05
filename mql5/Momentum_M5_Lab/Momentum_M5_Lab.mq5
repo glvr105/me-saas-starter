@@ -325,7 +325,7 @@ void OnTick()
       if(allowed < n)
         {
          Refuse(StringFormat("plafond de risque : %d position(s) possibles au lieu de %d (%.2f par SL, max %.2f au total).",
-                             MathMax(allowed, 0), n, lossOne, maxLoss));
+                             (int)MathMax(allowed, 0), n, lossOne, maxLoss));
          n = allowed;
         }
      }
