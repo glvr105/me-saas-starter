@@ -15,6 +15,15 @@
 
 #include <Trade\Trade.mqh>
 
+enum ENUM_ENTRY_STRAT
+  {
+   STRAT_MOMENTUM     = 0,  // Élan de la bougie en cours (d'origine)
+   STRAT_EMA_PULLBACK = 1,  // Tendance EMA 50 M15 + retour sur EMA 9/21 + bougie de reprise
+   STRAT_VWAP         = 2,  // Retour sur le VWAP du jour / EMA 20 dans le sens du VWAP
+   STRAT_BB_RSI       = 3,  // Retournement : sortie des bandes de Bollinger + RSI extrême, puis réintégration
+   STRAT_CONSENSUS    = 4   // Au moins 2 des 3 stratégies ci-dessus d'accord
+  };
+
 enum ENUM_SL_MODE
   {
    SL_ATR        = 0,   // Adapté à la volatilité (multiple de l'ATR)
@@ -34,6 +43,10 @@ input double          InpPipSize           = 0.0;       // Taille d'un pip en pr
 
 input group "=== Entrée (élan de la bougie) ==="
 input ENUM_TIMEFRAMES InpTF                = PERIOD_M5; // Unité de temps de la bougie suivie
+input ENUM_ENTRY_STRAT InpStrategy        = STRAT_EMA_PULLBACK; // Stratégie d'entrée
+input bool            InpUseCandleConfirm  = true;      // Exiger une bougie de confirmation (englobante ou pin bar) dans le sens du trade
+input int             InpBBPeriod          = 20;        // Bollinger : période
+input double          InpBBDeviation       = 2.0;       // Bollinger : écart-type
 input double          InpMomentumPips      = 5.0;       // Entrée si la bougie en cours a bougé d'au moins X pips depuis son ouverture
 input bool            InpUseRSIFilter      = true;      // Filtre RSI : pas d'achat si RSI trop haut, pas de vente si RSI trop bas
 input int             InpRSIPeriod         = 14;        // Période du RSI (UT suivie)
@@ -71,6 +84,9 @@ CTrade   g_trade;
 double   g_pip = 0.0;
 int      g_hATR = INVALID_HANDLE;
 int      g_hRSI = INVALID_HANDLE;
+int      g_hEMA9 = INVALID_HANDLE, g_hEMA20 = INVALID_HANDLE, g_hEMA21 = INVALID_HANDLE;
+int      g_hEMA50M15 = INVALID_HANDLE, g_hBB = INVALID_HANDLE;
+datetime g_lastSignalBar = 0;      // une seule rafale par bougie pour les stratégies sur bougie clôturée
 datetime g_lastEntry = 0;
 string   g_lastRefusal = "";
 datetime g_targetDay = 0;          // jour où l'objectif a été atteint
@@ -182,6 +198,171 @@ void GetDayStats(double &pnl, int &trades)
   }
 
 //====================================================================
+//                 STRATÉGIES D'ENTRÉE (bougies clôturées)
+//====================================================================
+//--- Lecture d'une valeur d'indicateur (index en série : 1 = dernière bougie clôturée)
+bool Buf(const int handle, const int buffer, const int count, double &arr[])
+  {
+   ArraySetAsSeries(arr, true);
+   return (CopyBuffer(handle, buffer, 0, count, arr) == count);
+  }
+
+//--- 1. Tendance EMA 50 M15 + pullback sur la zone EMA 9/21 (3 dernières bougies) + reprise
+int SignalEmaPullback(string &why)
+  {
+   double e9[], e21[], e50[];
+   MqlRates r[], rt[];
+   ArraySetAsSeries(r, true);
+   ArraySetAsSeries(rt, true);
+   if(!Buf(g_hEMA9, 0, 5, e9) || !Buf(g_hEMA21, 0, 5, e21) || !Buf(g_hEMA50M15, 0, 2, e50) ||
+      CopyRates(_Symbol, InpTF, 0, 5, r) != 5 || CopyRates(_Symbol, PERIOD_M15, 0, 2, rt) != 2)
+      return 0;
+   int trend = (rt[1].close > e50[1]) ? +1 : (rt[1].close < e50[1] ? -1 : 0);
+   if(trend == 0)
+      return 0;
+   if((trend > 0 && e9[1] <= e21[1]) || (trend < 0 && e9[1] >= e21[1]))
+      return 0;
+   bool touched = false;
+   for(int i = 1; i <= 3; i++)
+     {
+      double top = MathMax(e9[i], e21[i]), bot = MathMin(e9[i], e21[i]);
+      if(trend > 0 && r[i].low <= top)  touched = true;
+      if(trend < 0 && r[i].high >= bot) touched = true;
+     }
+   if(!touched)
+      return 0;
+   bool resume = (trend > 0) ? (r[1].close > r[1].open && r[1].close > e9[1])
+                             : (r[1].close < r[1].open && r[1].close < e9[1]);
+   if(!resume)
+      return 0;
+   why = "pullback EMA";
+   return trend;
+  }
+
+//--- 2. VWAP du jour : au-dessus = achats, en dessous = ventes ; entrée sur retour au VWAP ou à l'EMA 20
+int SignalVWAP(string &why)
+  {
+   datetime now = TimeCurrent();
+   datetime dayStart = (datetime)((long)now - ((long)now % 86400));
+   MqlRates d[];
+   ArraySetAsSeries(d, false);
+   int n = CopyRates(_Symbol, InpTF, dayStart, now, d);
+   if(n < 4)
+      return 0;                                    // pas assez de bougies depuis minuit
+   double pv = 0.0, vol = 0.0;
+   for(int i = 0; i < n - 1; i++)                  // bougies clôturées seulement
+     {
+      double typical = (d[i].high + d[i].low + d[i].close) / 3.0;
+      double v = (d[i].tick_volume > 0) ? (double)d[i].tick_volume : 1.0;
+      pv  += typical * v;
+      vol += v;
+     }
+   if(vol <= 0.0)
+      return 0;
+   double vwap = pv / vol;
+   MqlRates last = d[n - 2];                       // dernière bougie clôturée
+   double e20[];
+   if(!Buf(g_hEMA20, 0, 2, e20))
+      return 0;
+   int side = (last.close > vwap) ? +1 : (last.close < vwap ? -1 : 0);
+   if(side == 0)
+      return 0;
+   double zoneTop = MathMax(vwap, e20[1]), zoneBot = MathMin(vwap, e20[1]);
+   bool pulled = (side > 0) ? (last.low <= zoneTop) : (last.high >= zoneBot);
+   bool resume = (side > 0) ? (last.close > last.open) : (last.close < last.open);
+   if(!pulled || !resume)
+      return 0;
+   why = StringFormat("VWAP %.2f", vwap);
+   return side;
+  }
+
+//--- 3. Retournement : bougie précédente hors des bandes avec RSI extrême, dernière bougie de retour dedans
+int SignalBBRSI(string &why)
+  {
+   double up[], lo[], rsi[];
+   MqlRates r[];
+   ArraySetAsSeries(r, true);
+   if(!Buf(g_hBB, 1, 3, up) || !Buf(g_hBB, 2, 3, lo) || !Buf(g_hRSI, 0, 3, rsi) || CopyRates(_Symbol, InpTF, 0, 3, r) != 3)
+      return 0;
+   if(r[2].close < lo[2] && rsi[2] <= InpRSIOversold && r[1].close > lo[1] && r[1].close > r[1].open)
+     {
+      why = "rebond bande basse";
+      return +1;
+     }
+   if(r[2].close > up[2] && rsi[2] >= InpRSIOverbought && r[1].close < up[1] && r[1].close < r[1].open)
+     {
+      why = "rejet bande haute";
+      return -1;
+     }
+   return 0;
+  }
+
+//--- Signal de la stratégie choisie (0 = rien)
+int StrategySignal(string &why)
+  {
+   switch(InpStrategy)
+     {
+      case STRAT_EMA_PULLBACK: return SignalEmaPullback(why);
+      case STRAT_VWAP:         return SignalVWAP(why);
+      case STRAT_BB_RSI:       return SignalBBRSI(why);
+      case STRAT_CONSENSUS:
+        {
+         string w1 = "", w2 = "", w3 = "";
+         int s1 = SignalEmaPullback(w1), s2 = SignalVWAP(w2), s3 = SignalBBRSI(w3);
+         int sum = s1 + s2 + s3;
+         if(sum >= 2 || sum <= -2)
+           {
+            why = "consensus (" + w1 + " " + w2 + " " + w3 + ")";
+            return (sum > 0) ? +1 : -1;
+           }
+         return 0;
+        }
+      default: return 0;
+     }
+  }
+
+//--- Lecture de la dernière bougie clôturée : englobante ou pin bar dans le sens du trade
+bool CandleConfirms(const int dir, string &pattern)
+  {
+   MqlRates r[];
+   ArraySetAsSeries(r, true);
+   if(CopyRates(_Symbol, InpTF, 0, 3, r) != 3)
+      return false;
+   double body1 = MathAbs(r[1].close - r[1].open);
+   double range1 = r[1].high - r[1].low;
+   if(range1 <= 0.0)
+      return false;
+   double upperWick = r[1].high - MathMax(r[1].open, r[1].close);
+   double lowerWick = MathMin(r[1].open, r[1].close) - r[1].low;
+
+   //--- Englobante : la bougie 1 couvre le corps de la bougie 2, en sens inverse
+   bool bullEngulf = r[1].close > r[1].open && r[2].close < r[2].open &&
+                     r[1].close >= r[2].open && r[1].open <= r[2].close;
+   bool bearEngulf = r[1].close < r[1].open && r[2].close > r[2].open &&
+                     r[1].close <= r[2].open && r[1].open >= r[2].close;
+   //--- Pin bar : longue mèche (>= 2× le corps et >= 60 % de la bougie) du côté rejeté
+   bool bullPin = lowerWick >= 2.0 * body1 && lowerWick >= 0.6 * range1;
+   bool bearPin = upperWick >= 2.0 * body1 && upperWick >= 0.6 * range1;
+   //--- Bougie de force : corps >= 60 % de la bougie, dans le sens du trade
+   bool bullStrong = r[1].close > r[1].open && body1 >= 0.6 * range1;
+   bool bearStrong = r[1].close < r[1].open && body1 >= 0.6 * range1;
+
+   if(dir > 0)
+     {
+      if(bullEngulf) { pattern = "englobante haussière"; return true; }
+      if(bullPin)    { pattern = "pin bar haussière";    return true; }
+      if(bullStrong) { pattern = "bougie de force haussière"; return true; }
+     }
+   else
+     {
+      if(bearEngulf) { pattern = "englobante baissière"; return true; }
+      if(bearPin)    { pattern = "pin bar baissière";    return true; }
+      if(bearStrong) { pattern = "bougie de force baissière"; return true; }
+     }
+   return false;
+  }
+
+//====================================================================
 int OnInit()
   {
    bool inTester = (bool)MQLInfoInteger(MQL_TESTER);
@@ -203,6 +384,17 @@ int OnInit()
    g_pip = DetectPip();
    g_hATR = iATR(_Symbol, InpTF, InpATRPeriod);
    g_hRSI = iRSI(_Symbol, InpTF, InpRSIPeriod, PRICE_CLOSE);
+   g_hEMA9     = iMA(_Symbol, InpTF, 9, 0, MODE_EMA, PRICE_CLOSE);
+   g_hEMA20    = iMA(_Symbol, InpTF, 20, 0, MODE_EMA, PRICE_CLOSE);
+   g_hEMA21    = iMA(_Symbol, InpTF, 21, 0, MODE_EMA, PRICE_CLOSE);
+   g_hEMA50M15 = iMA(_Symbol, PERIOD_M15, 50, 0, MODE_EMA, PRICE_CLOSE);
+   g_hBB       = iBands(_Symbol, InpTF, InpBBPeriod, 0, InpBBDeviation, PRICE_CLOSE);
+   if(g_hEMA9 == INVALID_HANDLE || g_hEMA20 == INVALID_HANDLE || g_hEMA21 == INVALID_HANDLE ||
+      g_hEMA50M15 == INVALID_HANDLE || g_hBB == INVALID_HANDLE)
+     {
+      Log("Impossible de créer les indicateurs de stratégie.");
+      return INIT_FAILED;
+     }
    if(g_hRSI == INVALID_HANDLE || InpRSIPeriod < 2 || InpRSIOversold >= InpRSIOverbought)
      {
       Log("RSI invalide (période >= 2 et seuil bas < seuil haut).");
@@ -235,6 +427,11 @@ void OnDeinit(const int reason)
       IndicatorRelease(g_hATR);
    if(g_hRSI != INVALID_HANDLE)
       IndicatorRelease(g_hRSI);
+   if(g_hEMA9 != INVALID_HANDLE)     IndicatorRelease(g_hEMA9);
+   if(g_hEMA20 != INVALID_HANDLE)    IndicatorRelease(g_hEMA20);
+   if(g_hEMA21 != INVALID_HANDLE)    IndicatorRelease(g_hEMA21);
+   if(g_hEMA50M15 != INVALID_HANDLE) IndicatorRelease(g_hEMA50M15);
+   if(g_hBB != INVALID_HANDLE)       IndicatorRelease(g_hBB);
    Log("EA arrêté.");
   }
 
@@ -368,14 +565,42 @@ void OnTick()
    if(barOpen <= 0.0)
       return;
    double move = bid - barOpen;
-   int signal = 0;
+   int momentum = 0;
    if(move >= InpMomentumPips * g_pip)
-      signal = +1;
+      momentum = +1;
    else
       if(move <= -InpMomentumPips * g_pip)
-         signal = -1;
+         momentum = -1;
+
+   int    signal = 0;
+   string why = "élan";
+   if(count > 0)
+      signal = momentum;                           // ajouts : l'élan doit continuer dans notre sens
+   else
+      if(InpStrategy == STRAT_MOMENTUM)
+         signal = momentum;
+      else
+        {
+         if(iTime(_Symbol, InpTF, 0) == g_lastSignalBar)
+            return;                                // une seule rafale par bougie
+         signal = StrategySignal(why);
+        }
    if(signal == 0)
       return;
+
+   //--- Étude de la dernière bougie : confirmation exigée pour une nouvelle rafale
+   string pattern = "";
+   if(InpUseCandleConfirm && count == 0)
+     {
+      if(!CandleConfirms(signal, pattern))
+        {
+         Refuse(StringFormat("%s (%s) sans bougie de confirmation.", (signal > 0 ? "ACHAT" : "VENTE"), why));
+         if(InpStrategy != STRAT_MOMENTUM)
+            g_lastSignalBar = iTime(_Symbol, InpTF, 0);
+         return;
+        }
+      why += ", " + pattern;
+     }
 
    //--- Filtre RSI : ne pas acheter un marché déjà trop monté, ni vendre un marché déjà trop baissé
    if(InpUseRSIFilter)
@@ -460,8 +685,11 @@ void OnTick()
         }
      }
    g_lastEntry = TimeCurrent();
+   if(count == 0)
+      g_lastSignalBar = iTime(_Symbol, InpTF, 0);
    if(opened > 0)
      {
+      Log("   Raison de l'entrée : " + why);
       Log(StringFormat("%s : %d position(s) de %.2f lot vers %.2f | SL %.2f (%.1f pips) | gain visé %.2f chacune -> %.2f si toutes gagnent | perte %.2f si tous les SL sont touchés | total ouvert %d/%d",
                        (signal > 0 ? "ACHAT" : "VENTE"), opened, lots, entry, sl, slDist / g_pip,
                        InpTakeProfitMoney, InpTakeProfitMoney * opened, lossOne * opened, count + opened, InpMaxPositions));

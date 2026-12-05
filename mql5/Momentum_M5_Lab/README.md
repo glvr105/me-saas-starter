@@ -10,7 +10,13 @@
 | `README.md` | Ce guide |
 
 ## Ce que fait le robot, simplement
-1. **Il regarde la bougie M5 en cours, à chaque tick.** Si elle a monté d'au moins 5 pips depuis son ouverture, il achète ; si elle a baissé d'au moins 5 pips, il vend.
+1. **Il cherche un signal avec la stratégie choisie** (`InpStrategy`) :
+   - **Pullback EMA** (par défaut) : tendance donnée par l'EMA 50 en M15, retour du prix sur la zone EMA 9/21 en M5, puis bougie de reprise dans le sens de la tendance ;
+   - **VWAP** : au-dessus du VWAP du jour on achète, en dessous on vend, sur un retour au VWAP ou à l'EMA 20 ;
+   - **Bollinger + RSI** : retournement après une sortie des bandes avec RSI extrême (< 30 ou > 70), quand le prix revient dans les bandes ;
+   - **Consensus** : au moins 2 des 3 stratégies ci-dessus d'accord ;
+   - **Élan** : la version d'origine (la bougie en cours bouge d'au moins 5 pips).
+   **Il étudie la dernière bougie** (`InpUseCandleConfirm`) : il faut une englobante, une pin bar ou une bougie de force dans le sens du trade. Une seule rafale par bougie M5.
    **Filtre RSI :** pas d'achat si le RSI M5 est au-dessus de 70 (déjà trop monté), pas de vente s'il est sous 30 (déjà trop baissé).
 2. **Il ouvre une rafale de 5 positions d'un coup**, toutes dans le même sens. Jamais d'achat et de vente en même temps.
 3. **Si l'élan continue**, il ajoute des positions (jusqu'à 10), seulement si le prix a encore avancé de 5 pips en sa faveur. **Il ne rajoute jamais sur une position perdante.**
@@ -38,6 +44,9 @@
 | `InpVerboseLog` | false | **true** | Écrit dans le journal pourquoi il n'entre pas |
 | `InpPipSize` | 0 (auto) | 0 | Taille d'un pip : or 0,10, BTC 1,00 |
 | `InpTF` | M5 | M5 | Bougie suivie |
+| `InpStrategy` | Pullback EMA | Pullback EMA | Stratégie d'entrée (Élan, Pullback EMA, VWAP, Bollinger + RSI, Consensus) |
+| `InpUseCandleConfirm` | true | true | Bougie de confirmation exigée |
+| `InpBBPeriod` / `InpBBDeviation` | 20 / 2 | 20 / 2 | Réglages des bandes de Bollinger |
 | `InpMomentumPips` | 5 | 5 | Mouvement minimum de la bougie pour entrer |
 | `InpUseRSIFilter` | true | true | Filtre d'entrée RSI activé |
 | `InpRSIPeriod` | 14 | 14 | Période du RSI |
@@ -81,6 +90,9 @@ Stop du jour atteint · plafond de risque · spread trop large · maximum de pos
 2. Noter : bénéfice net, **drawdown maximal sur fonds propres**, % de trades gagnants, gain moyen et perte moyenne, facteur de profit.
 3. **Démo** : plusieurs semaines, au moins 50 à 100 rafales. Regarder la **pire journée**.
 4. Changer **un seul réglage à la fois** et noter chaque essai.
+
+## D'où viennent ces stratégies
+Ce sont les approches les plus souvent présentées pour le scalping M5 (pullback sur EMA, VWAP, Bollinger + RSI, figures de bougies). Aucune n'a de résultats vérifiés de façon indépendante : les chiffres publiés sur TradingView, MQL5 ou YouTube sont auto-déclarés. Seuls vos propres tests comptent.
 
 ## Limites honnêtes
 - Ouvrir 5 positions de 0,10 lot revient à ouvrir **une position de 0,50 lot** : gains et pertes sont multipliés de la même façon.
