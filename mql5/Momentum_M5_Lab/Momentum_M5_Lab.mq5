@@ -21,7 +21,8 @@ enum ENUM_ENTRY_STRAT
    STRAT_EMA_PULLBACK = 1,  // Tendance EMA 50 M15 + retour sur EMA 9/21 + bougie de reprise
    STRAT_VWAP         = 2,  // Retour sur le VWAP du jour / EMA 20 dans le sens du VWAP
    STRAT_BB_RSI       = 3,  // Retournement : sortie des bandes de Bollinger + RSI extrême, puis réintégration
-   STRAT_CONSENSUS    = 4   // Au moins 2 des 3 stratégies ci-dessus d'accord
+   STRAT_CONSENSUS    = 4,  // Au moins 2 des 3 stratégies ci-dessus d'accord
+   STRAT_SNIPER       = 5   // Sniper : rejet sur résistance (short) / support (long) dans le sens de la tendance
   };
 
 enum ENUM_SL_MODE
@@ -44,6 +45,8 @@ input double          InpPipSize           = 0.0;       // Taille d'un pip en pr
 input group "=== Entrée (élan de la bougie) ==="
 input ENUM_TIMEFRAMES InpTF                = PERIOD_M5; // Unité de temps de la bougie suivie
 input ENUM_ENTRY_STRAT InpStrategy        = STRAT_EMA_PULLBACK; // Stratégie d'entrée
+input bool            InpSniperShortOnly   = false;     // Sniper : ventes (shorts) uniquement
+input bool            InpSniperStructSL    = true;      // Sniper : stop juste au-dessus de la mèche de rejet (au lieu de l'ATR)
 input bool            InpUseCandleConfirm  = true;      // Exiger une bougie de confirmation (englobante ou pin bar) dans le sens du trade
 input int             InpBBPeriod          = 20;        // Bollinger : période
 input double          InpBBDeviation       = 2.0;       // Bollinger : écart-type
@@ -100,7 +103,8 @@ int      g_hEMA50M15 = INVALID_HANDLE, g_hBB = INVALID_HANDLE;
 datetime g_lastEvalBar = 0;        // dernière bougie clôturée analysée pour une entrée
 datetime g_lastAnalyzedBar = 0;    // dernière bougie passée à l'analyse des pics
 datetime g_spikePauseUntil = 0;    // pas d'entrée avant cette heure (après un pic / une liquidation)
-datetime g_lastSignalBar = 0;      // une seule rafale par bougie pour les stratégies sur bougie clôturée
+datetime g_lastSignalBar = 0;
+double   g_sniperLevel = 0.0;      // extrémité de la mèche de rejet (pour le stop « sniper »)      // une seule rafale par bougie pour les stratégies sur bougie clôturée
 datetime g_lastEntry = 0;
 string   g_lastRefusal = "";
 datetime g_targetDay = 0;          // jour où l'objectif a été atteint
@@ -311,6 +315,53 @@ int SignalBBRSI(string &why)
    return 0;
   }
 
+//--- 4. Sniper : en tendance baissière, le prix remonte toucher l'EMA 21 (résistance) puis est REJETÉ
+//---    (longue mèche haute ou englobante baissière, clôture sous l'EMA 21) -> vente. Inverse pour l'achat.
+int SignalSniper(string &why)
+  {
+   g_sniperLevel = 0.0;
+   double e21[], e50[], atr[];
+   MqlRates r[], rt[];
+   ArraySetAsSeries(r, true);
+   ArraySetAsSeries(rt, true);
+   if(!Buf(g_hEMA21, 0, 3, e21) || !Buf(g_hEMA50M15, 0, 2, e50) || !Buf(g_hATR, 0, 2, atr) ||
+      CopyRates(_Symbol, InpTF, 0, 3, r) != 3 || CopyRates(_Symbol, PERIOD_M15, 0, 2, rt) != 2 || atr[1] <= 0.0)
+      return 0;
+   int trend = (rt[1].close > e50[1]) ? +1 : (rt[1].close < e50[1] ? -1 : 0);
+   double range = r[1].high - r[1].low;
+   if(trend == 0 || range <= 0.0)
+      return 0;
+   double upWick = r[1].high - MathMax(r[1].open, r[1].close);
+   double loWick = MathMin(r[1].open, r[1].close) - r[1].low;
+
+   if(trend < 0)
+     {
+      bool touched  = r[1].high >= e21[1];                      // remontée jusqu'à la résistance
+      bool pin      = upWick >= 0.5 * range;                    // rejet par le haut
+      bool engulf   = r[1].close < r[1].open && r[2].close > r[2].open && r[1].close <= r[2].open;
+      if(touched && (pin || engulf) && r[1].close < e21[1])
+        {
+         g_sniperLevel = r[1].high;
+         why = StringFormat("SNIPER SHORT : rejet sous l'EMA 21 (%.2f), mèche haute %.2f", e21[1], r[1].high);
+         return -1;
+        }
+     }
+   else
+      if(!InpSniperShortOnly)
+        {
+         bool touched = r[1].low <= e21[1];
+         bool pin     = loWick >= 0.5 * range;
+         bool engulf  = r[1].close > r[1].open && r[2].close < r[2].open && r[1].close >= r[2].open;
+         if(touched && (pin || engulf) && r[1].close > e21[1])
+           {
+            g_sniperLevel = r[1].low;
+            why = StringFormat("SNIPER LONG : rebond au-dessus de l'EMA 21 (%.2f), mèche basse %.2f", e21[1], r[1].low);
+            return +1;
+           }
+        }
+   return 0;
+  }
+
 //--- Signal de la stratégie choisie (0 = rien)
 int StrategySignal(string &why)
   {
@@ -319,6 +370,7 @@ int StrategySignal(string &why)
       case STRAT_EMA_PULLBACK: return SignalEmaPullback(why);
       case STRAT_VWAP:         return SignalVWAP(why);
       case STRAT_BB_RSI:       return SignalBBRSI(why);
+      case STRAT_SNIPER:       return SignalSniper(why);
       case STRAT_CONSENSUS:
         {
          string w1 = "", w2 = "", w3 = "";
@@ -790,6 +842,21 @@ void OnTick()
       double progressed = (dir > 0) ? (ask - bestEntry) : (bestEntry - bid);
       if(progressed < InpAddStepPips * g_pip)
          return;
+     }
+
+   //--- Stop « sniper » : juste au-delà de la mèche de rejet (+ 0,2 ATR), borné entre 0,5 et 2 ATR
+   if(InpStrategy == STRAT_SNIPER && InpSniperStructSL && count == 0 && g_sniperLevel > 0.0)
+     {
+      double atrS[];
+      if(Buf(g_hATR, 0, 2, atrS) && atrS[1] > 0.0)
+        {
+         double ref = (signal > 0) ? ask : bid;
+         double d = MathAbs(ref - g_sniperLevel) + 0.2 * atrS[1];
+         d = MathMax(d, 0.5 * atrS[1]);
+         d = MathMin(d, 2.0 * atrS[1]);
+         if(d > spread + minDist)
+            slDist = d;
+        }
      }
 
    //--- 3. Combien de positions ouvrir maintenant ?

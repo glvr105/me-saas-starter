@@ -14,6 +14,7 @@
    - **Pullback EMA** (par défaut) : tendance donnée par l'EMA 50 en M15, retour du prix sur la zone EMA 9/21 en M5, puis bougie de reprise dans le sens de la tendance ;
    - **VWAP** : au-dessus du VWAP du jour on achète, en dessous on vend, sur un retour au VWAP ou à l'EMA 20 ;
    - **Bollinger + RSI** : retournement après une sortie des bandes avec RSI extrême (< 30 ou > 70), quand le prix revient dans les bandes ;
+   - **Sniper** : en tendance baissière, le prix remonte toucher l'EMA 21 puis est rejeté (longue mèche haute ou englobante baissière) → vente, stop juste au-dessus de la mèche. Inverse pour l'achat ; `InpSniperShortOnly` pour ne faire que des shorts ;
    - **Consensus** : au moins 2 des 3 stratégies ci-dessus d'accord ;
    - **Élan** : la version d'origine (la bougie en cours bouge d'au moins 5 pips).
    **Il étudie la dernière bougie** (`InpUseCandleConfirm`) : il faut une englobante, une pin bar ou une bougie de force dans le sens du trade. Une seule rafale par bougie M5.
@@ -49,7 +50,9 @@
 | `InpVerboseLog` | false | **true** | Écrit dans le journal pourquoi il n'entre pas |
 | `InpPipSize` | 0 (auto) | 0 | Taille d'un pip : or 0,10, BTC 1,00 |
 | `InpTF` | M5 | M5 | Bougie suivie |
-| `InpStrategy` | Pullback EMA | Pullback EMA | Stratégie d'entrée (Élan, Pullback EMA, VWAP, Bollinger + RSI, Consensus) |
+| `InpStrategy` | Pullback EMA | Pullback EMA | Stratégie d'entrée (Élan, Pullback EMA, VWAP, Bollinger + RSI, Consensus, Sniper) |
+| `InpSniperShortOnly` | false | false | Sniper : shorts uniquement |
+| `InpSniperStructSL` | true | true | Sniper : stop au-dessus de la mèche de rejet (0,5 à 2 ATR) |
 | `InpUseCandleConfirm` | true | true | Bougie de confirmation exigée |
 | `InpBBPeriod` / `InpBBDeviation` | 20 / 2 | 20 / 2 | Réglages des bandes de Bollinger |
 | `InpWaitBarClose` | true | true | Décider seulement à la clôture d'une bougie |
