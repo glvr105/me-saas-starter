@@ -45,15 +45,15 @@ input double          InpMaxRiskPct        = 10.0;      // Perte max si TOUS les
 input double          InpAddStepPips       = 5.0;       // Ajout seulement si le prix a encore avancé de X pips en notre faveur
 
 input group "=== Sorties ==="
-input double          InpLots              = 0.01;      // Taille de chaque position (lots) pour le solde de référence
+input double          InpLots              = 0.10;      // Taille de chaque position (lots) pour le solde de référence
 input bool            InpCompound          = true;      // Faire grossir le lot avec le solde (intérêts composés)
 input double          InpCompoundBase      = 1000.0;    // Solde de référence : InpLots à ce solde, 2× le lot à 2× ce solde, etc.
 input ENUM_SL_MODE    InpSLMode            = SL_ATR;    // Mode du stop-loss
 input double          InpSL_ATR            = 1.5;       // Mode ATR : stop = X × ATR (bougie clôturée de l'UT suivie)
 input int             InpATRPeriod         = 14;        // Mode ATR : période de l'ATR
 input double          InpStopLossPips      = 30.0;      // Mode fixe : stop-loss en pips
-input double          InpTakeProfitMoney   = 1.0;       // Clôturer UNE position dès qu'elle gagne X (devise du compte, 0 = désactivé)
-input double          InpBasketProfitMoney = 3.0;       // Clôturer TOUTES les positions dès que leur gain TOTAL atteint X (0 = désactivé)
+input double          InpTakeProfitMoney   = 10.0;      // Clôturer UNE position dès qu'elle gagne X (devise du compte, 0 = désactivé)
+input double          InpBasketProfitMoney = 30.0;      // Clôturer TOUTES les positions dès que leur gain TOTAL atteint X (0 = désactivé)
 
 input group "=== Limites journalières ==="
 input double          InpDailyLossPct      = 3.0;       // Stop du jour après -X % du solde (0 = désactivé)
