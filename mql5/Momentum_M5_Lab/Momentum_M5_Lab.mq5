@@ -45,7 +45,9 @@ input double          InpMaxRiskPct        = 10.0;      // Perte max si TOUS les
 input double          InpAddStepPips       = 5.0;       // Ajout seulement si le prix a encore avancé de X pips en notre faveur
 
 input group "=== Sorties ==="
-input double          InpLots              = 0.01;      // Taille de chaque position (lots)
+input double          InpLots              = 0.01;      // Taille de chaque position (lots) pour le solde de référence
+input bool            InpCompound          = true;      // Faire grossir le lot avec le solde (intérêts composés)
+input double          InpCompoundBase      = 1000.0;    // Solde de référence : InpLots à ce solde, 2× le lot à 2× ce solde, etc.
 input ENUM_SL_MODE    InpSLMode            = SL_ATR;    // Mode du stop-loss
 input double          InpSL_ATR            = 1.5;       // Mode ATR : stop = X × ATR (bougie clôturée de l'UT suivie)
 input int             InpATRPeriod         = 14;        // Mode ATR : période de l'ATR
@@ -113,6 +115,19 @@ double NormalizeLot(double lots)
    lots = MathMax(minLot, MathMin(maxLot, lots));
    int digits = (step >= 1.0) ? 0 : (int)MathCeil(-MathLog10(step) - 1e-9);
    return NormalizeDouble(lots, digits);
+  }
+
+//--- Lot actuel : fixe, ou proportionnel au solde (grossit quand le compte gagne, rétrécit quand il perd)
+double CurrentLots()
+  {
+   if(!InpCompound || InpCompoundBase <= 0.0)
+      return NormalizeLot(InpLots);
+   double ratio = AccountInfoDouble(ACCOUNT_BALANCE) / InpCompoundBase;
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double raw = InpLots * ratio;
+   if(raw < minLot)
+      raw = minLot;            // jamais en dessous du minimum ; le plafond de risque reste actif
+   return NormalizeLot(raw);
   }
 
 //--- Distance du stop-loss en prix (0 si l'ATR n'est pas encore disponible)
@@ -190,7 +205,7 @@ int OnInit()
    g_trade.SetTypeFillingBySymbol(_Symbol);
    g_trade.LogLevel(LOG_LEVEL_ERRORS);
 
-   double lots   = NormalizeLot(InpLots);
+   double lots   = CurrentLots();
    string cur    = AccountInfoString(ACCOUNT_CURRENCY);
    if(InpSLMode == SL_FIXED_PIPS)
       Log(StringFormat("Démarrage sur %s | 1 pip = %.5f | SL fixe %.1f pips ≈ perte %.2f %s par position de %.2f lot | gain visé %.2f %s",
@@ -332,7 +347,7 @@ void OnTick()
 
    //--- 3. Combien de positions ouvrir maintenant ?
    //---    Nouveau signal : une rafale de InpBurstCount positions ; sinon un ajout à la fois.
-   double lots = NormalizeLot(InpLots);
+   double lots = CurrentLots();
    int n = (count == 0) ? InpBurstCount : 1;
    n = (int)MathMin(n, InpMaxPositions - count);
 
