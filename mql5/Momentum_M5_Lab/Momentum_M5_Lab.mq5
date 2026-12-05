@@ -50,7 +50,8 @@ input ENUM_SL_MODE    InpSLMode            = SL_ATR;    // Mode du stop-loss
 input double          InpSL_ATR            = 1.5;       // Mode ATR : stop = X × ATR (bougie clôturée de l'UT suivie)
 input int             InpATRPeriod         = 14;        // Mode ATR : période de l'ATR
 input double          InpStopLossPips      = 30.0;      // Mode fixe : stop-loss en pips
-input double          InpTakeProfitMoney   = 1.0;       // Clôturer une position dès qu'elle gagne X (devise du compte)
+input double          InpTakeProfitMoney   = 1.0;       // Clôturer UNE position dès qu'elle gagne X (devise du compte, 0 = désactivé)
+input double          InpBasketProfitMoney = 3.0;       // Clôturer TOUTES les positions dès que leur gain TOTAL atteint X (0 = désactivé)
 
 input group "=== Limites journalières ==="
 input double          InpDailyLossPct      = 3.0;       // Stop du jour après -X % du solde (0 = désactivé)
@@ -168,7 +169,8 @@ int OnInit()
       Log("ARRÊT : compte RÉEL détecté et InpAllowReal = false.");
       return INIT_FAILED;
      }
-   if(InpLots <= 0.0 || InpStopLossPips <= 0.0 || InpSL_ATR <= 0.0 || InpATRPeriod < 1 || InpTakeProfitMoney <= 0.0 ||
+   if(InpLots <= 0.0 || InpStopLossPips <= 0.0 || InpSL_ATR <= 0.0 || InpATRPeriod < 1 || InpTakeProfitMoney < 0.0 || InpBasketProfitMoney < 0.0 ||
+      (InpTakeProfitMoney == 0.0 && InpBasketProfitMoney == 0.0) ||
       InpMomentumPips <= 0.0 || InpMaxPositions < 1 || InpAddStepPips <= 0.0 ||
       InpBurstCount < 1 || InpMaxRiskPct <= 0.0)
      {
@@ -218,6 +220,7 @@ void OnTick()
    int    count = 0;
    int    dir = 0;                 // +1 achats ouverts, -1 ventes ouvertes
    double bestEntry = 0.0;         // entrée la plus avancée (pour les ajouts)
+   double basketProfit = 0.0;      // gain latent total des positions restantes
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong t = PositionGetTicket(i);
@@ -227,17 +230,34 @@ void OnTick()
 
       double profit = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       bool   isBuy  = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
-      if(profit >= InpTakeProfitMoney)
+      if(InpTakeProfitMoney > 0.0 && profit >= InpTakeProfitMoney)
         {
          if(g_trade.PositionClose(t))
             Log(StringFormat("Gain encaissé : %s fermé à +%.2f", (isBuy ? "achat" : "vente"), profit));
          continue;
         }
       double open = PositionGetDouble(POSITION_PRICE_OPEN);
+      basketProfit += profit;
       count++;
       dir = isBuy ? +1 : -1;
       if(bestEntry == 0.0 || (isBuy && open > bestEntry) || (!isBuy && open < bestEntry))
          bestEntry = open;
+     }
+
+   //--- Gain TOTAL atteint : on ferme tout le panier
+   if(count > 0 && InpBasketProfitMoney > 0.0 && basketProfit >= InpBasketProfitMoney)
+     {
+      Log(StringFormat("Gain total %.2f >= %.2f : fermeture des %d positions.", basketProfit, InpBasketProfitMoney, count));
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong t = PositionGetTicket(i);
+         if(t == 0) continue;
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+         if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+         g_trade.PositionClose(t);
+        }
+      g_lastEntry = TimeCurrent();
+      return;
      }
 
    //--- 2. Conditions d'entrée
@@ -363,7 +383,7 @@ void OnTick()
       Log(StringFormat("%s : %d position(s) de %.2f lot vers %.2f | SL %.2f (%.1f pips) | gain visé %.2f chacune -> %.2f si toutes gagnent | perte %.2f si tous les SL sont touchés | total ouvert %d/%d",
                        (signal > 0 ? "ACHAT" : "VENTE"), opened, lots, entry, sl, slDist / g_pip,
                        InpTakeProfitMoney, InpTakeProfitMoney * opened, lossOne * opened, count + opened, InpMaxPositions));
-      if(InpTakeProfitMoney < lossOne)
+      if(InpTakeProfitMoney > 0.0 && InpTakeProfitMoney < lossOne)
          Log(StringFormat("   Rappel : perte possible par position (%.2f) > gain visé (%.2f) -> il faut gagner plus de %.0f %% des trades (hors frais).",
                           lossOne, InpTakeProfitMoney, 100.0 * lossOne / (lossOne + InpTakeProfitMoney)));
      }
