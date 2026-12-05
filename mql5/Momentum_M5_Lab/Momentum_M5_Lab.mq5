@@ -39,7 +39,9 @@ input double          InpMaxSpreadPips     = 5.0;       // Pas d'entrée si le s
 input int             InpCooldownSeconds   = 30;        // Délai minimum entre deux entrées (secondes)
 
 input group "=== Positions multiples (même sens uniquement) ==="
-input int             InpMaxPositions      = 3;         // Positions ouvertes max (toutes dans le même sens)
+input int             InpMaxPositions      = 10;        // Positions ouvertes max (toutes dans le même sens)
+input int             InpBurstCount        = 5;         // Positions ouvertes D'UN COUP sur un nouveau signal
+input double          InpMaxRiskPct        = 10.0;      // Perte max si TOUS les SL sont touchés, en % du solde (réduit le nombre de positions)
 input double          InpAddStepPips       = 5.0;       // Ajout seulement si le prix a encore avancé de X pips en notre faveur
 
 input group "=== Sorties ==="
@@ -167,7 +169,8 @@ int OnInit()
       return INIT_FAILED;
      }
    if(InpLots <= 0.0 || InpStopLossPips <= 0.0 || InpSL_ATR <= 0.0 || InpATRPeriod < 1 || InpTakeProfitMoney <= 0.0 ||
-      InpMomentumPips <= 0.0 || InpMaxPositions < 1 || InpAddStepPips <= 0.0)
+      InpMomentumPips <= 0.0 || InpMaxPositions < 1 || InpAddStepPips <= 0.0 ||
+      InpBurstCount < 1 || InpMaxRiskPct <= 0.0)
      {
       Log("Paramètres invalides (valeurs strictement positives attendues).");
       return INIT_PARAMETERS_INCORRECT;
@@ -307,34 +310,63 @@ void OnTick()
          return;
      }
 
-   //--- 3. Envoi avec SL obligatoire
+   //--- 3. Combien de positions ouvrir maintenant ?
+   //---    Nouveau signal : une rafale de InpBurstCount positions ; sinon un ajout à la fois.
    double lots = NormalizeLot(InpLots);
+   int n = (count == 0) ? InpBurstCount : 1;
+   n = (int)MathMin(n, InpMaxPositions - count);
+
+   //--- Plafond de risque : perte totale si tous les SL sont touchés <= InpMaxRiskPct du solde
+   double lossOne = LossAtSL(slDist, lots);
+   double maxLoss = InpMaxRiskPct / 100.0 * balance;
+   if(lossOne > 0.0)
+     {
+      int allowed = (int)MathFloor(maxLoss / lossOne) - count;
+      if(allowed < n)
+        {
+         Refuse(StringFormat("plafond de risque : %d position(s) possibles au lieu de %d (%.2f par SL, max %.2f au total).",
+                             MathMax(allowed, 0), n, lossOne, maxLoss));
+         n = allowed;
+        }
+     }
+   if(n <= 0)
+      return;
+
+   //--- Marge pour toute la rafale
    ENUM_ORDER_TYPE oType = (signal > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    double entry = (signal > 0) ? ask : bid;
    double sl = NormalizePrice((signal > 0) ? entry - slDist : entry + slDist);
-
    double margin = 0.0;
-   if(!OrderCalcMargin(oType, _Symbol, lots, entry, margin) || margin > 0.5 * AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+   if(!OrderCalcMargin(oType, _Symbol, lots * n, entry, margin) || margin > 0.5 * AccountInfoDouble(ACCOUNT_MARGIN_FREE))
      {
-      Refuse("marge insuffisante.");
+      Refuse(StringFormat("marge insuffisante pour %d position(s).", n));
       return;
      }
 
-   bool ok = (signal > 0) ? g_trade.Buy(lots, _Symbol, 0.0, sl, 0.0, "MomentumLab")
-                          : g_trade.Sell(lots, _Symbol, 0.0, sl, 0.0, "MomentumLab");
-   g_lastEntry = TimeCurrent();
-   if(ok)
+   //--- 4. Envoi, chaque position avec son SL
+   int opened = 0;
+   for(int k = 0; k < n; k++)
      {
-      double loss = LossAtSL(slDist, lots);
-      Log(StringFormat("%s %.2f lot à %.2f | SL %.2f (%.1f pips, perte possible %.2f) | gain visé %.2f | élan %.1f pips | position %d/%d",
-                       (signal > 0 ? "ACHAT" : "VENTE"), lots, g_trade.ResultPrice(), sl, slDist / g_pip, loss,
-                       InpTakeProfitMoney, move / g_pip, count + 1, InpMaxPositions));
-      if(InpTakeProfitMoney < loss)
-         Log(StringFormat("   Rappel : perte possible (%.2f) > gain visé (%.2f) -> il faut gagner plus de %.0f %% des trades (hors frais).",
-                          loss, InpTakeProfitMoney, 100.0 * loss / (loss + InpTakeProfitMoney)));
+      bool ok = (signal > 0) ? g_trade.Buy(lots, _Symbol, 0.0, sl, 0.0, "MomentumLab")
+                             : g_trade.Sell(lots, _Symbol, 0.0, sl, 0.0, "MomentumLab");
+      if(ok)
+         opened++;
+      else
+        {
+         Log(StringFormat("Ordre refusé (code %u : %s)", g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription()));
+         break;
+        }
      }
-   else
-      Log(StringFormat("Ordre refusé (code %u : %s)", g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription()));
+   g_lastEntry = TimeCurrent();
+   if(opened > 0)
+     {
+      Log(StringFormat("%s : %d position(s) de %.2f lot vers %.2f | SL %.2f (%.1f pips) | gain visé %.2f chacune -> %.2f si toutes gagnent | perte %.2f si tous les SL sont touchés | total ouvert %d/%d",
+                       (signal > 0 ? "ACHAT" : "VENTE"), opened, lots, entry, sl, slDist / g_pip,
+                       InpTakeProfitMoney, InpTakeProfitMoney * opened, lossOne * opened, count + opened, InpMaxPositions));
+      if(InpTakeProfitMoney < lossOne)
+         Log(StringFormat("   Rappel : perte possible par position (%.2f) > gain visé (%.2f) -> il faut gagner plus de %.0f %% des trades (hors frais).",
+                          lossOne, InpTakeProfitMoney, 100.0 * lossOne / (lossOne + InpTakeProfitMoney)));
+     }
   }
 
 //--- Journal du résultat de chaque clôture (y compris par SL)
