@@ -7,6 +7,7 @@
 |---|---|
 | `Momentum_M5_Lab.mq5` | Le code du robot, commenté en français |
 | `Momentum_M5_Lab_BTC_demo.set` | Réglages prêts à charger pour le BTC en démo (rafales complètes) |
+| `Momentum_M5_Lab_BTC_actif.set` | Mode actif : stratégie Élan, sans contrôle d'espace -> beaucoup plus de trades, moins sélectifs |
 | `README.md` | Ce guide |
 
 ## Ce que fait le robot, simplement
@@ -36,7 +37,7 @@
 
 ## Installation
 1. MT5 : **Fichier → Ouvrir le dossier des données** → `MQL5/Experts/` → y copier `Momentum_M5_Lab.mq5`.
-2. Copier `Momentum_M5_Lab_BTC_demo.set` dans `MQL5/Presets/`.
+2. Copier les fichiers `.set` dans `MQL5/Presets/`.
 3. Navigateur → clic droit sur « Expert Consultants » → **Actualiser**, puis ouvrir le fichier dans MetaEditor et compiler (**F7**).
 4. Glisser le robot sur un graphique **BTCUSD** (ou XAUUSD). Dans la fenêtre des paramètres : **Charger** → `Momentum_M5_Lab_BTC_demo.set` (ou **Réinitialiser** pour les valeurs par défaut).
 5. Activer **Trading Algo**. L'onglet **Experts** doit afficher `[MomentumLab] Démarrage sur ...`.
