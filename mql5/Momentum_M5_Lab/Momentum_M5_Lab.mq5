@@ -37,7 +37,7 @@ enum ENUM_SL_MODE
 input group "=== Sécurité ==="
 input bool            InpAllowReal         = false;     // Autoriser un compte RÉEL (false = démo/testeur uniquement)
 input ulong           InpMagic             = 555001;    // Numéro magique
-input bool            InpVerboseLog        = false;     // Journaliser chaque refus (très bavard : évalué à chaque tick)
+input bool            InpVerboseLog        = true;      // Écrire chaque refus dans le Journal (1 fois par bougie, sans répétition)
 
 input group "=== Pips ==="
 input double          InpPipSize           = 0.0;       // Taille d'un pip en prix (0 = auto : or 0.10, BTC 1.00, forex 10 points)
@@ -47,7 +47,7 @@ input ENUM_TIMEFRAMES InpTF                = PERIOD_M5; // Unité de temps de la
 input ENUM_ENTRY_STRAT InpStrategy        = STRAT_EMA_PULLBACK; // Stratégie d'entrée
 input bool            InpSniperShortOnly   = false;     // Sniper : ventes (shorts) uniquement
 input bool            InpSniperStructSL    = true;      // Sniper : stop juste au-dessus de la mèche de rejet (au lieu de l'ATR)
-input bool            InpUseCandleConfirm  = true;      // Exiger une bougie de confirmation (englobante ou pin bar) dans le sens du trade
+input bool            InpUseCandleConfirm  = false;     // Exiger une bougie de confirmation (englobante ou pin bar) dans le sens du trade
 input int             InpBBPeriod          = 20;        // Bollinger : période
 input double          InpBBDeviation       = 2.0;       // Bollinger : écart-type
 input double          InpMomentumPips      = 5.0;       // Mode Élan : la bougie a bougé d'au moins X pips (clôturée si InpWaitBarClose)
@@ -58,7 +58,7 @@ input bool            InpUseSpikeFilter    = true;      // Détecter rehausses/c
 input double          InpSpikeATR          = 2.5;       // Bougie anormale si son amplitude dépasse X × ATR
 input double          InpSpikeVolMult      = 2.5;       // ...ou si son volume (ticks) dépasse X × la moyenne de 20 bougies
 input int             InpSpikePauseBars    = 3;         // Pause de N bougies après une bougie anormale
-input bool            InpUseVolumeConfirm  = true;      // La bougie de signal doit avoir un volume >= la moyenne
+input bool            InpUseVolumeConfirm  = false;     // La bougie de signal doit avoir un volume >= la moyenne
 input bool            InpUseRoomCheck      = true;      // Vérifier l'espace jusqu'à la résistance (achat) / au support (vente)
 input int             InpSRLookback        = 30;        // Bougies pour le plus haut / plus bas récent
 input double          InpMinRoomATR        = 1.0;       // Espace minimum en ATR avant résistance / support
@@ -66,7 +66,7 @@ input bool            InpUseRSIFilter      = true;      // Filtre RSI : pas d'ac
 input int             InpRSIPeriod         = 14;        // Période du RSI (UT suivie)
 input double          InpRSIOverbought     = 70.0;      // Pas d'ACHAT si le RSI est au-dessus (déjà trop monté)
 input double          InpRSIOversold       = 30.0;      // Pas de VENTE si le RSI est en dessous (déjà trop baissé)
-input double          InpMaxSpreadPips     = 5.0;       // Pas d'entrée si le spread dépasse X pips
+input double          InpMaxSpreadPips     = 0.0;       // Pas d'entrée si le spread dépasse X pips (0 = auto : spread <= 25 % du stop)
 input int             InpCooldownSeconds   = 30;        // Délai minimum entre deux entrées (secondes)
 
 input group "=== Positions multiples (même sens uniquement) ==="
@@ -107,6 +107,9 @@ datetime g_lastSignalBar = 0;
 double   g_sniperLevel = 0.0;      // extrémité de la mèche de rejet (pour le stop « sniper »)      // une seule rafale par bougie pour les stratégies sur bougie clôturée
 datetime g_lastEntry = 0;
 string   g_lastRefusal = "";
+string   g_status = "démarrage...";   // dernière décision, affichée sur le graphique
+datetime g_statusTime = 0;
+datetime g_lastTick = 0;
 datetime g_targetDay = 0;          // jour où l'objectif a été atteint
 
 //====================================================================
@@ -115,11 +118,29 @@ void Log(const string msg) { Print("[MomentumLab] ", msg); }
 //--- Évite de répéter le même refus à chaque tick
 void Refuse(const string msg)
   {
+   g_status = "PAS D'ENTRÉE : " + msg;
+   g_statusTime = TimeCurrent();
    if(!InpVerboseLog || msg == g_lastRefusal)
       return;
    g_lastRefusal = msg;
    Print("[MomentumLab] PAS D'ENTRÉE : ", msg);
   }
+
+string StratName()
+  {
+   switch(InpStrategy)
+     {
+      case STRAT_MOMENTUM:     return "Élan";
+      case STRAT_EMA_PULLBACK: return "Pullback EMA";
+      case STRAT_VWAP:         return "VWAP";
+      case STRAT_BB_RSI:       return "Bollinger + RSI";
+      case STRAT_CONSENSUS:    return "Consensus";
+      case STRAT_SNIPER:       return InpSniperShortOnly ? "Sniper (ventes)" : "Sniper";
+     }
+   return "?";
+  }
+
+
 
 //--- Taille d'un pip selon le symbole
 double DetectPip()
@@ -536,6 +557,43 @@ bool CandleConfirms(const int dir, string &pattern)
    return false;
   }
 
+//--- Panneau d'état en haut à gauche du graphique : ce que le robot fait et pourquoi
+void ShowStatus()
+  {
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double pnl; int trades;
+   GetDayStats(pnl, trades);
+   int open = 0;
+   double floating = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      open++;
+      floating += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+     }
+   string tick = (g_lastTick == 0) ? "aucun tick reçu (marché fermé ?)"
+                 : TimeToString(g_lastTick, TIME_DATE | TIME_SECONDS);
+   if(g_lastTick > 0 && TimeLocal() - g_lastTick > 600 && TimeTradeServer() - g_lastTick > 600)
+      tick += "  <- plus de 10 min sans prix : marché fermé ou connexion coupée";
+   string cur = AccountInfoString(ACCOUNT_CURRENCY);
+   Comment(StringFormat("MomentumLab | %s %s | stratégie : %s\n"
+                        "Trading algo autorisé : %s | dernier prix : %s\n"
+                        "Spread : %.1f pips (max %s) | lot : %.2f\n"
+                        "Positions : %d/%d, en cours %.2f %s | jour : %.2f %s, %d trade(s)\n"
+                        "Dernière décision (%s) : %s",
+                        _Symbol, EnumToString(InpTF), StratName(),
+                        ((bool)TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && (bool)MQLInfoInteger(MQL_TRADE_ALLOWED)) ? "OUI" : "NON (bouton Algo Trading !)",
+                        tick,
+                        (ask - bid) / g_pip, (InpMaxSpreadPips > 0.0 ? DoubleToString(InpMaxSpreadPips, 1) : "auto"), CurrentLots(),
+                        open, InpMaxPositions, floating, cur, pnl, cur, trades,
+                        (g_statusTime > 0 ? TimeToString(g_statusTime, TIME_MINUTES) : "-"), g_status));
+  }
+
+void OnTimer() { ShowStatus(); }
+
 //====================================================================
 int OnInit()
   {
@@ -592,11 +650,27 @@ int OnInit()
    else
       Log(StringFormat("Démarrage sur %s | 1 pip = %.5f | SL = %.1f × ATR(%d) %s, variable selon la volatilité | gain visé %.2f %s",
                        _Symbol, g_pip, InpSL_ATR, InpATRPeriod, EnumToString(InpTF), InpTakeProfitMoney, cur));
+
+   //--- Diagnostic immédiat : une position est-elle seulement possible ?
+   double ask0 = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid0 = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double m1 = 0.0;
+   if(ask0 > 0.0 && OrderCalcMargin(ORDER_TYPE_BUY, _Symbol, lots, ask0, m1))
+      Log(StringFormat("Diagnostic : spread actuel %.1f pips | marge pour 1 position de %.2f lot = %.2f %s | marge libre %.2f %s",
+                       (ask0 - bid0) / g_pip, lots, m1, cur, AccountInfoDouble(ACCOUNT_MARGIN_FREE), cur));
+   if(m1 > 0.5 * AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+      Log("ATTENTION : la marge d'UNE seule position dépasse la moitié de la marge libre -> aucun trade possible. Baissez InpLots (ex. 0.01).");
+   if(!(bool)TerminalInfoInteger(TERMINAL_TRADE_ALLOWED))
+      Log("ATTENTION : le bouton « Trading algorithmique » de MT5 est désactivé -> aucun ordre ne partira.");
+   EventSetTimer(2);
+   g_status = "en attente de la clôture de la prochaine bougie";
+   ShowStatus();
    return INIT_SUCCEEDED;
   }
 
 void OnDeinit(const int reason)
   {
+   EventKillTimer();
+   Comment("");
    if(g_hATR != INVALID_HANDLE)
       IndicatorRelease(g_hATR);
    if(g_hRSI != INVALID_HANDLE)
@@ -616,6 +690,7 @@ void OnTick()
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    if(bid <= 0.0 || ask <= 0.0)
       return;
+   g_lastTick = TimeCurrent();
 
    //--- 1. Gestion : fermer chaque position dès qu'elle atteint le gain visé
    int    count = 0;
@@ -651,7 +726,10 @@ void OnTick()
       datetime now = TimeCurrent();
       datetime today = (datetime)((long)now - ((long)now % 86400));
       if(g_targetDay == today && count == 0)
+        {
+         Refuse(StringFormat("objectif du jour (%.2f) atteint : reprise demain.", InpDailyTargetMoney));
          return;                                   // objectif déjà atteint aujourd'hui
+        }
       double dayPnl; int dayTrades;
       GetDayStats(dayPnl, dayTrades);
       if(dayPnl + basketProfit >= InpDailyTargetMoney)
@@ -712,7 +790,10 @@ void OnTick()
 
    //--- Conditions d'entrée
    if(count >= InpMaxPositions)
+     {
+      Refuse(StringFormat("%d positions ouvertes = maximum : on attend leur clôture.", count));
       return;
+     }
    if(!InpWaitBarClose && TimeCurrent() - g_lastEntry < InpCooldownSeconds)
       return;
 
@@ -731,12 +812,6 @@ void OnTick()
      }
 
    double spread = ask - bid;
-   if(spread > InpMaxSpreadPips * g_pip)
-     {
-      Refuse(StringFormat("spread %.1f pips > max %.1f.", spread / g_pip, InpMaxSpreadPips));
-      return;
-     }
-
    //--- Le SL doit être plus large que le spread et la distance minimale du courtier
    double slDist  = StopDistance();
    if(slDist <= 0.0)
@@ -750,6 +825,13 @@ void OnTick()
      {
       Refuse(StringFormat("SL de %.1f pips (%.2f) trop petit face au spread (%.2f) : il serait touché immédiatement. Augmentez le stop.",
                           slDist / g_pip, slDist, spread));
+      return;
+     }
+   double maxSpread = (InpMaxSpreadPips > 0.0) ? InpMaxSpreadPips * g_pip : 0.25 * slDist;
+   if(spread > maxSpread)
+     {
+      Refuse(StringFormat("spread %.1f pips > max %.1f pips%s.", spread / g_pip, maxSpread / g_pip,
+                          (InpMaxSpreadPips > 0.0 ? " (augmentez InpMaxSpreadPips ou mettez 0 = auto)" : " (25 % du stop)")));
       return;
      }
 
@@ -780,7 +862,14 @@ void OnTick()
          signal = StrategySignal(why);
         }
    if(signal == 0)
+     {
+      if(count > 0)
+         Refuse(StringFormat("ajout : la bougie n'a pas bougé d'au moins %.1f pips dans notre sens.", InpMomentumPips));
+      else
+         Refuse(StringFormat("aucun signal « %s » sur la bougie clôturée de %s (normal : la stratégie attend son scénario).",
+                             StratName(), TimeToString(iTime(_Symbol, InpTF, 1), TIME_MINUTES)));
       return;
+     }
 
    //--- Étude de la dernière bougie : confirmation exigée pour une nouvelle rafale
    string pattern = "";
@@ -841,7 +930,10 @@ void OnTick()
         }
       double progressed = (dir > 0) ? (ask - bestEntry) : (bestEntry - bid);
       if(progressed < InpAddStepPips * g_pip)
+        {
+         Refuse(StringFormat("ajout : le prix n'a avancé que de %.1f pips (il en faut %.1f).", progressed / g_pip, InpAddStepPips));
          return;
+        }
      }
 
    //--- Stop « sniper » : juste au-delà de la mèche de rejet (+ 0,2 ATR), borné entre 0,5 et 2 ATR
@@ -885,11 +977,24 @@ void OnTick()
    ENUM_ORDER_TYPE oType = (signal > 0) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    double entry = (signal > 0) ? ask : bid;
    double sl = NormalizePrice((signal > 0) ? entry - slDist : entry + slDist);
-   double margin = 0.0;
-   if(!OrderCalcMargin(oType, _Symbol, lots * n, entry, margin) || margin > 0.5 * AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+   double margin1 = 0.0;
+   double freeM = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+   if(!OrderCalcMargin(oType, _Symbol, lots, entry, margin1) || margin1 <= 0.0)
      {
-      Refuse(StringFormat("marge insuffisante pour %d position(s).", n));
+      Refuse("calcul de marge impossible (symbole non tradable en ce moment ?).");
       return;
+     }
+   int byMargin = (int)MathFloor(0.5 * freeM / margin1);
+   if(byMargin < 1)
+     {
+      Refuse(StringFormat("marge insuffisante : 1 position de %.2f lot demande %.2f, marge libre %.2f. Baissez InpLots.",
+                          lots, margin1, freeM));
+      return;
+     }
+   if(byMargin < n)
+     {
+      Log(StringFormat("Marge : %d position(s) au lieu de %d (%.2f chacune, marge libre %.2f).", byMargin, n, margin1, freeM));
+      n = byMargin;
      }
 
    //--- 4. Envoi, chaque position avec son SL
@@ -911,6 +1016,8 @@ void OnTick()
       g_lastSignalBar = iTime(_Symbol, InpTF, 0);
    if(opened > 0)
      {
+      g_status = StringFormat("%s de %d position(s) : %s", (signal > 0 ? "ACHAT" : "VENTE"), opened, why);
+      g_statusTime = TimeCurrent();
       Log("   Raison de l'entrée : " + why);
       Log(StringFormat("%s : %d position(s) de %.2f lot vers %.2f | SL %.2f (%.1f pips) | gain visé %.2f chacune -> %.2f si toutes gagnent | perte %.2f si tous les SL sont touchés | total ouvert %d/%d",
                        (signal > 0 ? "ACHAT" : "VENTE"), opened, lots, entry, sl, slDist / g_pip,

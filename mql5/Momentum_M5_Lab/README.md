@@ -17,7 +17,7 @@
    - **Sniper** : en tendance baissière, le prix remonte toucher l'EMA 21 puis est rejeté (longue mèche haute ou englobante baissière) → vente, stop juste au-dessus de la mèche. Inverse pour l'achat ; `InpSniperShortOnly` pour ne faire que des shorts ;
    - **Consensus** : au moins 2 des 3 stratégies ci-dessus d'accord ;
    - **Élan** : la version d'origine (la bougie en cours bouge d'au moins 5 pips).
-   **Il étudie la dernière bougie** (`InpUseCandleConfirm`) : il faut une englobante, une pin bar ou une bougie de force dans le sens du trade. Une seule rafale par bougie M5.
+   **Option : étude de la dernière bougie** (`InpUseCandleConfirm`, désactivée par défaut car le pullback exige déjà une bougie de reprise) : il faut une englobante, une pin bar ou une bougie de force dans le sens du trade. Une seule rafale par bougie M5.
    **Filtre RSI :** pas d'achat si le RSI M5 est au-dessus de 70 (déjà trop monté), pas de vente s'il est sous 30 (déjà trop baissé).
    **Il attend la clôture de la bougie** (`InpWaitBarClose`) : aucune décision en cours de bougie.
    **Il analyse le marché comme un trader :**
@@ -47,26 +47,26 @@
 |---|---|---|---|
 | `InpAllowReal` | false | false | Autoriser un compte réel |
 | `InpMagic` | 555001 | 555001 | Numéro qui identifie les positions du robot |
-| `InpVerboseLog` | false | **true** | Écrit dans le journal pourquoi il n'entre pas |
+| `InpVerboseLog` | true | true | Écrit dans le journal pourquoi il n'entre pas (une fois par bougie, sans répétition) |
 | `InpPipSize` | 0 (auto) | 0 | Taille d'un pip : or 0,10, BTC 1,00 |
 | `InpTF` | M5 | M5 | Bougie suivie |
 | `InpStrategy` | Pullback EMA | Pullback EMA | Stratégie d'entrée (Élan, Pullback EMA, VWAP, Bollinger + RSI, Consensus, Sniper) |
 | `InpSniperShortOnly` | false | false | Sniper : shorts uniquement |
 | `InpSniperStructSL` | true | true | Sniper : stop au-dessus de la mèche de rejet (0,5 à 2 ATR) |
-| `InpUseCandleConfirm` | true | true | Bougie de confirmation exigée |
+| `InpUseCandleConfirm` | false | false | Bougie de confirmation exigée (true = beaucoup moins de trades) |
 | `InpBBPeriod` / `InpBBDeviation` | 20 / 2 | 20 / 2 | Réglages des bandes de Bollinger |
 | `InpWaitBarClose` | true | true | Décider seulement à la clôture d'une bougie |
 | `InpUseSpikeFilter` | true | true | Détection des pics / liquidations + pause |
 | `InpSpikeATR` / `InpSpikeVolMult` | 2,5 / 2,5 | 2,5 / 2,5 | Seuils d'une bougie anormale (amplitude en ATR, volume en × moyenne) |
 | `InpSpikePauseBars` | 3 | 3 | Bougies de pause après un pic |
-| `InpUseVolumeConfirm` | true | true | Volume de la bougie de signal >= moyenne |
+| `InpUseVolumeConfirm` | false | false | Volume de la bougie de signal >= moyenne (true = environ moitié moins de trades) |
 | `InpUseRoomCheck` / `InpSRLookback` / `InpMinRoomATR` | true / 30 / 1,0 | true / 30 / 1,0 | Espace minimum avant la résistance ou le support |
 | `InpMomentumPips` | 5 | 5 | Mouvement minimum de la bougie pour entrer |
 | `InpUseRSIFilter` | true | true | Filtre d'entrée RSI activé |
 | `InpRSIPeriod` | 14 | 14 | Période du RSI |
 | `InpRSIOverbought` | 70 | 70 | Pas d'achat au-dessus |
 | `InpRSIOversold` | 30 | 30 | Pas de vente en dessous |
-| `InpMaxSpreadPips` | 5 | **40** | Spread maximum accepté (le spread BTC dépasse souvent 5 pips) |
+| `InpMaxSpreadPips` | 0 (auto) | 0 (auto) | Spread maximum accepté. 0 = auto : 25 % de la distance du stop, s'adapte à l'actif |
 | `InpCooldownSeconds` | 30 | 30 | Délai entre deux entrées |
 | `InpMaxPositions` | 10 | 10 | Positions ouvertes maximum |
 | `InpBurstCount` | 5 | 5 | Positions ouvertes d'un coup sur un signal |
@@ -96,8 +96,17 @@
 - `STOP-LOSS touché` : une position perdante.
 - `PAS D'ENTRÉE : ...` (avec `InpVerboseLog = true`) : la raison d'un refus.
 
-## Si le robot ne trade plus
-Stop du jour atteint · plafond de risque · spread trop large · maximum de positions atteint · pas assez d'élan · élan opposé aux positions ouvertes · Trading Algo désactivé · ordinateur en veille ou MT5 fermé · connexion perdue · marge insuffisante.
+## Si le robot ne trade pas : lire le panneau en haut à gauche du graphique
+Le robot affiche en permanence :
+- **Trading algo autorisé** : s'il indique NON, cliquez sur le bouton « Algo Trading » de MT5 (il doit être vert) et cochez « Autoriser le trading algorithmique » dans l'onglet Commun du robot.
+- **Dernier prix** : s'il ne bouge plus depuis 10 minutes, le marché est fermé (week-end selon le courtier) ou la connexion est coupée.
+- **Dernière décision** : la raison exacte du dernier refus, mise à jour à chaque clôture de bougie M5.
+  - « aucun signal ... » : normal, la stratégie attend son scénario ; avec Pullback EMA, comptez souvent **quelques signaux par jour seulement**. Pour plus de trades : `InpStrategy = Élan`.
+  - « marge insuffisante » : baissez `InpLots` (ex. 0.01).
+  - « spread ... > max » : le spread est trop large en ce moment (souvent la nuit et le week-end).
+- Au démarrage, l'onglet Experts affiche un **Diagnostic** : spread, marge d'une position et marge libre.
+
+Autres causes : Stop du jour atteint · plafond de risque · spread trop large · maximum de positions atteint · pas assez d'élan · élan opposé aux positions ouvertes · Trading Algo désactivé · ordinateur en veille ou MT5 fermé · connexion perdue · marge insuffisante.
 
 ## Protocole de test
 1. **Testeur** (Ctrl+R) : BTCUSD, M5, « Chaque tick basé sur des ticks réels », 3 à 6 mois, dépôt 1 000.
