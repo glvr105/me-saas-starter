@@ -5,7 +5,7 @@
 ## Ce que fait le robot, simplement
 1. **À chaque tick**, il mesure de combien le prix de l'or a bougé sur les **5 dernières secondes**.
 2. Si le prix a bougé d'au moins **0,50 $** avec au moins **6 ticks** (vraie activité), c'est une accélération :
-   - mode **Élan** (par défaut) : il entre **dans le sens** de la poussée, seulement si l'EMA 20 M1 va dans le même sens ;
+   - mode **Élan** (par défaut) : il entre **dans le sens** de la poussée, à l'achat comme à la vente (filtre de tendance EMA 20 M1 désactivé par défaut) ;
    - mode **Contre-tendance** : il entre **à l'inverse**, en pariant sur un retour du prix.
 3. Chaque position a dès l'ouverture un **objectif à 1,00 $** et un **stop à 1,50 $** sur le prix de l'or.
 4. **Sécurisation** : dès **+0,30 $**, le stop est déplacé au **prix d'entrée + 0,05 $** : la position ne peut plus perdre (sauf glissement).
@@ -37,7 +37,7 @@ Objectif 1,00 $ ≈ **+10 $**, stop 1,50 $ ≈ **-15 $** (avant spread et commis
 | `InpWindowSec` | 5 | Fenêtre d'observation en secondes |
 | `InpTriggerPrice` | 0.50 | Mouvement minimum du prix dans la fenêtre. Plus bas = beaucoup plus de trades, plus de faux signaux |
 | `InpMinTicks` | 6 | Activité minimum (évite les mouvements « vides » sans échanges) |
-| `InpUseTrendFilter` | true | Mode Élan : seulement dans le sens de l'EMA 20 M1 |
+| `InpUseTrendFilter` | false | true = seulement dans le sens de l'EMA 20 M1 (refuse les ventes quand l'or monte, et inversement) |
 | `InpUseRSIFilter` / `InpRSIMax` / `InpRSIMin` | true / 75 / 25 | Mode Élan : pas d'achat si le RSI M1 est déjà au-dessus de 75 (emballement), pas de vente sous 25 |
 | `InpMaxSpreadPrice` | 0.40 | Pas d'entrée si le spread dépasse 0,40 $ |
 | `InpTPPrice` / `InpSLPrice` | 1.00 / 1.50 | Objectif / stop en $ sur le prix de l'or |
