@@ -38,11 +38,11 @@ input double        InpRSIMin             = 25.0;    // Pas de VENTE si le RSI M
 input double        InpMaxSpreadPrice     = 0.40;    // Spread maximum (en $ sur le prix de l'or)
 
 input group "=== Sorties (en $ sur le prix de l'or : 1 $ = 10 $ de gain/perte pour 0,10 lot) ==="
-input double        InpTPPrice            = 1.00;    // Objectif (take profit)
-input double        InpSLPrice            = 1.50;    // Stop-loss
-input double        InpBEStart            = 0.30;    // Sécurisation : dès +X $ sur le prix, stop déplacé au prix d'entrée (0 = désactivé)
-input double        InpBELock             = 0.05;    // ...plus X $ au-delà de l'entrée, pour couvrir les frais
-input double        InpTrailStart         = 0.50;    // Stop suiveur activé dès +X $ sur le prix
+input double        InpTPPrice            = 1.20;    // Objectif (take profit)
+input double        InpSLPrice            = 0.80;    // Stop-loss
+input double        InpBEStart            = 0.40;    // Sécurisation : dès +X $ sur le prix, stop déplacé au prix d'entrée (0 = désactivé)
+input double        InpBELock             = 0.10;    // ...plus X $ au-delà de l'entrée, pour couvrir les frais
+input double        InpTrailStart         = 0.80;    // Stop suiveur activé dès +X $ sur le prix
 input double        InpTrailDist          = 0.40;    // Distance du stop suiveur
 input int           InpMaxHoldSec         = 120;     // Fermeture forcée après X secondes
 input double        InpCloseMoney         = 0.0;     // Fermer une position dès +X devise du compte (0 = désactivé)
@@ -60,9 +60,9 @@ input double        InpDailyLossPct       = 10.0;    // Stop du jour à -X % du 
 input int           InpMaxTradesPerDay    = 0;       // Trades max par jour (0 = illimité)
 input int           InpMaxConsecLosses    = 5;       // Pause après N pertes d'affilée (0 = désactivé)
 input int           InpPauseMinutes       = 30;      // Durée de cette pause (minutes)
-input bool          InpUseHours           = false;   // Trader seulement entre deux heures (heure du SERVEUR)
+input bool          InpUseHours           = true;   // Trader seulement entre deux heures (heure du SERVEUR)
 input int           InpStartHour          = 9;       // Heure serveur de début
-input int           InpEndHour            = 21;      // Heure serveur de fin
+input int           InpEndHour            = 18;      // Heure serveur de fin
 
 //====================================================================
 //                      VARIABLES GLOBALES
@@ -310,7 +310,7 @@ void ShowStatus()
                         "Trading algo autorisé : %s | heure serveur %s\n"
                         "Spread : %.2f $ (max %.2f) | mouvement sur %d s : %+.2f $ en %d ticks (seuil %.2f)\n"
                         "Positions : %d/%d, en cours %.2f %s\n"
-                        "Jour : %.2f %s | %d trades, %.0f %% gagnants | gain moyen %.2f, perte moyenne %.2f\n"
+                        "Jour : %.2f %s | %d trades, %.0f %% gagnants | gain moyen %.2f, perte moyenne %.2f | RÉSULTAT MOYEN PAR TRADE : %+.2f\n"
                         "Achats : %d (%.0f %% gagnants, net %.2f) | Ventes : %d (%.0f %% gagnants, net %.2f)\n"
                         "Poussées vues : %d haussières, %d baissières | ignorées contre la tendance : %d achats, %d ventes | ignorées (RSI emballé) : %d achats, %d ventes\n"
                         "Dernière décision (%s) : %s",
@@ -318,7 +318,7 @@ void ShowStatus()
                         (algo ? "OUI" : "NON (bouton Algo Trading !)"), TimeToString(TimeCurrent(), TIME_SECONDS),
                         ask - bid, InpMaxSpreadPrice, InpWindowSec, g_lastMove, g_lastTicks, InpTriggerPrice,
                         n, InpMaxPositions, floating, cur,
-                        s.pnl, cur, s.trades, winRate, avgWin, avgLoss,
+                        s.pnl, cur, s.trades, winRate, avgWin, avgLoss, (s.trades > 0 ? s.pnl / s.trades : 0.0),
                         s.buys, (s.buys > 0 ? 100.0 * s.buyWins / s.buys : 0.0), s.buyNet,
                         s.sells, (s.sells > 0 ? 100.0 * s.sellWins / s.sells : 0.0), s.sellNet,
                         g_seenUp, g_seenDn, g_skipTrendBuy, g_skipTrendSell, g_skipRSIBuy, g_skipRSISell,

@@ -7,15 +7,19 @@
 2. Si le prix a bougé d'au moins **0,50 $** avec au moins **6 ticks** (vraie activité), c'est une accélération :
    - mode **Élan** (par défaut) : il entre **dans le sens** de la poussée, à l'achat comme à la vente (filtre de tendance EMA 20 M1 désactivé par défaut) ;
    - mode **Contre-tendance** : il entre **à l'inverse**, en pariant sur un retour du prix.
-3. Chaque position a dès l'ouverture un **objectif à 1,00 $** et un **stop à 1,50 $** sur le prix de l'or.
-4. **Sécurisation** : dès **+0,30 $**, le stop est déplacé au **prix d'entrée + 0,05 $** : la position ne peut plus perdre (sauf glissement).
-   Puis dès **+0,50 $**, un **stop suiveur** à 0,40 $ suit le prix pour garder une partie du gain.
+3. Chaque position a dès l'ouverture un **objectif à 1,20 $** et un **stop à 0,80 $** sur le prix de l'or.
+4. **Sécurisation** : dès **+0,40 $**, le stop est déplacé au **prix d'entrée + 0,10 $** : la position ne peut plus perdre (sauf glissement).
+   Puis dès **+0,80 $**, un **stop suiveur** à 0,40 $ suit le prix pour garder une partie du gain.
 5. Une position n'est jamais gardée plus de **2 minutes**.
 6. Jusqu'à **3 positions** en même temps, toujours dans le même sens, avec **5 secondes** minimum entre deux entrées.
 7. Le robot s'arrête jusqu'au lendemain à **+100** (objectif du jour) ou à **-10 %** (stop du jour). Il fait une pause de 30 minutes après **5 pertes d'affilée**.
 
 **Ordres de grandeur avec 0,10 lot :** 1 $ de mouvement sur le prix de l'or = 10 $ de gain ou de perte.
-Objectif 1,00 $ ≈ **+10 $**, stop 1,50 $ ≈ **-15 $** (avant spread et commission).
+Objectif 1,20 $ ≈ **+12 $**, stop 0,80 $ ≈ **-8 $** (avant spread et commission).
+
+**Heures** : seulement de 9h à 18h (heure du serveur MT5, la même que l'heure de Paris chez Bullwaves d'après le panneau). La nuit, l'or bouge peu : les petites poussées se retournent et finissent au stop.
+
+**Le chiffre qui compte : le résultat moyen par trade** (affiché sur le panneau). Exemple réel du premier essai de nuit : 69 % de gagnants, mais gain moyen 6,18 et perte moyenne 14,90, soit **-0,36 par trade**. Un fort pourcentage de gagnants ne suffit pas si les pertes sont 2,4 fois plus grosses que les gains.
 
 ## Installation
 1. Copier `Gold_HFT_Lab.mq5` dans `MQL5/Experts/` et `Gold_HFT_Lab_XAU_demo.set` dans `MQL5/Presets/` (Fichier → Ouvrir le dossier des données).
@@ -40,9 +44,9 @@ Objectif 1,00 $ ≈ **+10 $**, stop 1,50 $ ≈ **-15 $** (avant spread et commis
 | `InpUseTrendFilter` | false | true = seulement dans le sens de l'EMA 20 M1 (refuse les ventes quand l'or monte, et inversement) |
 | `InpUseRSIFilter` / `InpRSIMax` / `InpRSIMin` | true / 75 / 25 | Mode Élan : pas d'achat si le RSI M1 est déjà au-dessus de 75 (emballement), pas de vente sous 25 |
 | `InpMaxSpreadPrice` | 0.40 | Pas d'entrée si le spread dépasse 0,40 $ |
-| `InpTPPrice` / `InpSLPrice` | 1.00 / 1.50 | Objectif / stop en $ sur le prix de l'or |
-| `InpBEStart` / `InpBELock` | 0.30 / 0.05 | Sécurisation : dès +0,30 $, stop à l'entrée + 0,05 $ (0 = désactivé) |
-| `InpTrailStart` / `InpTrailDist` | 0.50 / 0.40 | Stop suiveur |
+| `InpTPPrice` / `InpSLPrice` | 1.20 / 0.80 | Objectif / stop en $ sur le prix de l'or |
+| `InpBEStart` / `InpBELock` | 0.40 / 0.10 | Sécurisation : dès +0,40 $, stop à l'entrée + 0,10 $ (0 = désactivé) |
+| `InpTrailStart` / `InpTrailDist` | 0.80 / 0.40 | Stop suiveur |
 | `InpMaxHoldSec` | 120 | Fermeture forcée après 2 minutes |
 | `InpCloseMoney` | 0 | Fermer dès +X devise (0 = laisser faire l'objectif) |
 | `InpLots` | 0.10 | Lot par position |
@@ -51,13 +55,13 @@ Objectif 1,00 $ ≈ **+10 $**, stop 1,50 $ ≈ **-15 $** (avant spread et commis
 | `InpDailyTargetMoney` | 100 | Objectif du jour |
 | `InpDailyLossPct` | 10 | Stop du jour (risque élevé : à baisser hors démo) |
 | `InpMaxConsecLosses` / `InpPauseMinutes` | 5 / 30 | Pause après une série de pertes |
-| `InpUseHours` / `InpStartHour` / `InpEndHour` | false / 9 / 21 | Limiter aux heures actives (heure du serveur MT5) |
+| `InpUseHours` / `InpStartHour` / `InpEndHour` | true / 9 / 18 | Limiter aux heures actives (heure du serveur MT5) |
 
 ## Ce qu'il faut savoir avant de juger les résultats
 - **Ce n'est pas de la vraie haute fréquence.** Les vrais robots HFT des banques passent des ordres en microsecondes, depuis des serveurs installés chez la bourse. Depuis MT5 et un ordinateur personnel, un ordre met de **50 à 300 millisecondes**. Ce robot est un **scalper de ticks rapide**, le plus proche possible de la HFT avec MT5.
 - **Le spread est l'adversaire n°1.** Sur l'or, il fait souvent 0,15 à 0,40 $. Avec un objectif de 1 $, il mange **15 à 40 % du gain** à chaque trade.
 - **La démo est trop gentille.** Exécution parfaite et sans glissement. En réel, à haute fréquence, quelques centimes de glissement par trade suffisent à rendre perdante une stratégie gagnante en démo. Le journal affiche le **glissement** de chaque entrée : surveillez-le.
-- **Stop (1,50 $) plus grand que l'objectif (1,00 $)** : il faut gagner **plus de 60 % des trades** pour ne pas perdre, avant frais.
+- **Stop (0,80 $) plus petit que l'objectif (1,20 $)** : à résultat brut égal, il suffit de gagner 40 % des trades. Mais la sécurisation et le stop suiveur ferment beaucoup de gains plus tôt : seul le **résultat moyen par trade** dit la vérité.
 - **Règles du courtier** : certains courtiers interdisent ou limitent le scalping très rapide. Vérifier les conditions de Bullwaves avant tout passage en réel.
 - **Testeur** : utiliser obligatoirement « Chaque tick basé sur des ticks réels », sinon le résultat n'a aucun sens pour un robot qui décide à chaque tick.
 
