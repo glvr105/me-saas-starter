@@ -8,7 +8,8 @@
    - mode **Élan** (par défaut) : il entre **dans le sens** de la poussée, seulement si l'EMA 20 M1 va dans le même sens ;
    - mode **Contre-tendance** : il entre **à l'inverse**, en pariant sur un retour du prix.
 3. Chaque position a dès l'ouverture un **objectif à 1,00 $** et un **stop à 1,50 $** sur le prix de l'or.
-4. Dès **+0,50 $**, un **stop suiveur** à 0,40 $ protège le gain.
+4. **Sécurisation** : dès **+0,30 $**, le stop est déplacé au **prix d'entrée + 0,05 $** : la position ne peut plus perdre (sauf glissement).
+   Puis dès **+0,50 $**, un **stop suiveur** à 0,40 $ suit le prix pour garder une partie du gain.
 5. Une position n'est jamais gardée plus de **2 minutes**.
 6. Jusqu'à **3 positions** en même temps, toujours dans le même sens, avec **5 secondes** minimum entre deux entrées.
 7. Le robot s'arrête jusqu'au lendemain à **+100** (objectif du jour) ou à **-10 %** (stop du jour). Il fait une pause de 30 minutes après **5 pertes d'affilée**.
@@ -37,6 +38,7 @@ Objectif 1,00 $ ≈ **+10 $**, stop 1,50 $ ≈ **-15 $** (avant spread et commis
 | `InpUseTrendFilter` | true | Mode Élan : seulement dans le sens de l'EMA 20 M1 |
 | `InpMaxSpreadPrice` | 0.40 | Pas d'entrée si le spread dépasse 0,40 $ |
 | `InpTPPrice` / `InpSLPrice` | 1.00 / 1.50 | Objectif / stop en $ sur le prix de l'or |
+| `InpBEStart` / `InpBELock` | 0.30 / 0.05 | Sécurisation : dès +0,30 $, stop à l'entrée + 0,05 $ (0 = désactivé) |
 | `InpTrailStart` / `InpTrailDist` | 0.50 / 0.40 | Stop suiveur |
 | `InpMaxHoldSec` | 120 | Fermeture forcée après 2 minutes |
 | `InpCloseMoney` | 0 | Fermer dès +X devise (0 = laisser faire l'objectif) |

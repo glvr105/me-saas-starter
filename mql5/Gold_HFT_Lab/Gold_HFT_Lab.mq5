@@ -37,6 +37,8 @@ input double        InpMaxSpreadPrice     = 0.40;    // Spread maximum (en $ sur
 input group "=== Sorties (en $ sur le prix de l'or : 1 $ = 10 $ de gain/perte pour 0,10 lot) ==="
 input double        InpTPPrice            = 1.00;    // Objectif (take profit)
 input double        InpSLPrice            = 1.50;    // Stop-loss
+input double        InpBEStart            = 0.30;    // Sécurisation : dès +X $ sur le prix, stop déplacé au prix d'entrée (0 = désactivé)
+input double        InpBELock             = 0.05;    // ...plus X $ au-delà de l'entrée, pour couvrir les frais
 input double        InpTrailStart         = 0.50;    // Stop suiveur activé dès +X $ sur le prix
 input double        InpTrailDist          = 0.40;    // Distance du stop suiveur
 input int           InpMaxHoldSec         = 120;     // Fermeture forcée après X secondes
@@ -246,6 +248,20 @@ void ManagePositions()
          continue;
         }
       double gain = isBuy ? bid - open : open - ask;
+
+      //--- Sécurisation (break-even) : une fois en gain, le stop passe au prix d'entrée + InpBELock
+      if(InpBEStart > 0.0 && gain >= InpBEStart)
+        {
+         double beSL  = NormalizePrice(isBuy ? open + InpBELock : open - InpBELock);
+         bool   needs = isBuy ? (sl == 0.0 || sl < beSL - _Point / 2.0) : (sl == 0.0 || sl > beSL + _Point / 2.0);
+         bool   okBE  = isBuy ? (bid - beSL > minDist) : (beSL - ask > minDist);
+         if(needs && okBE && g_trade.PositionModify(t, beSL, tp))
+           {
+            Log(StringFormat("Position sécurisée : stop déplacé à %.2f (entrée %.2f %+.2f $). Elle ne peut plus perdre, sauf glissement.",
+                             beSL, open, InpBELock));
+            sl = beSL;
+           }
+        }
       if(InpTrailStart > 0.0 && gain >= InpTrailStart)
         {
          double newSL = NormalizePrice(isBuy ? bid - InpTrailDist : ask + InpTrailDist);
@@ -299,7 +315,8 @@ int OnInit()
       return INIT_FAILED;
      }
    if(InpWindowSec < 1 || InpTriggerPrice <= 0.0 || InpMinTicks < 1 || InpTPPrice <= 0.0 || InpSLPrice <= 0.0 ||
-      InpLots <= 0.0 || InpMaxPositions < 1 || InpTrailDist <= 0.0 || InpMaxSpreadPrice <= 0.0)
+      InpLots <= 0.0 || InpMaxPositions < 1 || InpTrailDist <= 0.0 || InpMaxSpreadPrice <= 0.0 ||
+      InpBEStart < 0.0 || InpBELock < 0.0 || (InpBEStart > 0.0 && InpBELock >= InpBEStart))
      {
       Log("Paramètres invalides (valeurs strictement positives attendues).");
       return INIT_PARAMETERS_INCORRECT;
@@ -336,6 +353,8 @@ int OnInit()
    if(InpSLPrice > InpTPPrice)
       Log(StringFormat("Rappel : stop (%.2f) > objectif (%.2f) -> il faut gagner plus de %.0f %% des trades pour ne pas perdre (hors frais).",
                        InpSLPrice, InpTPPrice, 100.0 * InpSLPrice / (InpSLPrice + InpTPPrice)));
+   if(InpBEStart > 0.0)
+      Log(StringFormat("Sécurisation active : dès +%.2f $ sur le prix, le stop passe à l'entrée +%.2f $.", InpBEStart, InpBELock));
    EventSetTimer(1);
    ShowStatus();
    return INIT_SUCCEEDED;
