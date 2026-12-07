@@ -32,6 +32,9 @@ input double        InpTriggerPrice       = 0.50;    // Mouvement minimum du cou
 input int           InpMinTicks           = 6;       // Nombre minimum de ticks dans la fenêtre (activité réelle)
 input bool          InpUseTrendFilter     = true;    // Mode Élan : seulement dans le sens de l'EMA M1
 input int           InpTrendEMA           = 20;      // Période de l'EMA M1
+input bool          InpUseRSIFilter       = true;    // Mode Élan : pas d'achat en haut d'un emballement (RSI M1 trop haut), ni de vente en bas
+input double        InpRSIMax             = 75.0;    // Pas d'ACHAT si le RSI M1 (14) est au-dessus
+input double        InpRSIMin             = 25.0;    // Pas de VENTE si le RSI M1 (14) est en dessous
 input double        InpMaxSpreadPrice     = 0.40;    // Spread maximum (en $ sur le prix de l'or)
 
 input group "=== Sorties (en $ sur le prix de l'or : 1 $ = 10 $ de gain/perte pour 0,10 lot) ==="
@@ -66,6 +69,13 @@ input int           InpEndHour            = 21;      // Heure serveur de fin
 //====================================================================
 CTrade   g_trade;
 int      g_hEMA = INVALID_HANDLE;
+int      g_hRSI = INVALID_HANDLE;
+//--- Compteurs du jour : ce que le robot a VU, pas seulement ce qu'il a tradé
+datetime g_cntDay = 0;
+int      g_prevPush = 0;
+int      g_seenUp = 0, g_seenDn = 0;          // poussées haussières / baissières détectées
+int      g_skipTrendBuy = 0, g_skipTrendSell = 0;   // ignorées car contre la tendance
+int      g_skipRSIBuy = 0, g_skipRSISell = 0;       // ignorées car marché déjà emballé
 datetime g_lastEntry = 0;
 datetime g_stopDay = 0;            // jour où l'objectif / le stop du jour a été atteint
 string   g_stopWhy = "";
@@ -85,6 +95,8 @@ struct DayStats
    double sumLoss;
    int    consecLosses;
    datetime lastLoss;
+   int    buys, buyWins;  double buyNet;     // positions ACHAT clôturées
+   int    sells, sellWins; double sellNet;   // positions VENTE clôturées
   };
 
 //====================================================================
@@ -147,6 +159,7 @@ void GetDayStats(DayStats &s)
   {
    s.pnl = 0.0; s.trades = 0; s.wins = 0; s.losses = 0;
    s.sumWin = 0.0; s.sumLoss = 0.0; s.consecLosses = 0; s.lastLoss = 0;
+   s.buys = 0; s.buyWins = 0; s.buyNet = 0.0; s.sells = 0; s.sellWins = 0; s.sellNet = 0.0;
    datetime now = TimeCurrent();
    if(!HistorySelect(DayStart(now), now + 60))
       return;
@@ -165,6 +178,11 @@ void GetDayStats(DayStats &s)
       if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY)
          continue;
       s.trades++;
+      //--- une sortie de type VENTE ferme un ACHAT, et inversement
+      if(HistoryDealGetInteger(d, DEAL_TYPE) == DEAL_TYPE_SELL)
+        { s.buys++;  s.buyNet  += res; if(res >= 0.0) s.buyWins++; }
+      else
+        { s.sells++; s.sellNet += res; if(res >= 0.0) s.sellWins++; }
       if(res >= 0.0)
         {
          s.wins++;
@@ -293,12 +311,17 @@ void ShowStatus()
                         "Spread : %.2f $ (max %.2f) | mouvement sur %d s : %+.2f $ en %d ticks (seuil %.2f)\n"
                         "Positions : %d/%d, en cours %.2f %s\n"
                         "Jour : %.2f %s | %d trades, %.0f %% gagnants | gain moyen %.2f, perte moyenne %.2f\n"
+                        "Achats : %d (%.0f %% gagnants, net %.2f) | Ventes : %d (%.0f %% gagnants, net %.2f)\n"
+                        "Poussées vues : %d haussières, %d baissières | ignorées contre la tendance : %d achats, %d ventes | ignorées (RSI emballé) : %d achats, %d ventes\n"
                         "Dernière décision (%s) : %s",
                         _Symbol, (InpMode == HFT_MOMENTUM ? "Élan" : "Contre-tendance"), CurrentLots(),
                         (algo ? "OUI" : "NON (bouton Algo Trading !)"), TimeToString(TimeCurrent(), TIME_SECONDS),
                         ask - bid, InpMaxSpreadPrice, InpWindowSec, g_lastMove, g_lastTicks, InpTriggerPrice,
                         n, InpMaxPositions, floating, cur,
                         s.pnl, cur, s.trades, winRate, avgWin, avgLoss,
+                        s.buys, (s.buys > 0 ? 100.0 * s.buyWins / s.buys : 0.0), s.buyNet,
+                        s.sells, (s.sells > 0 ? 100.0 * s.sellWins / s.sells : 0.0), s.sellNet,
+                        g_seenUp, g_seenDn, g_skipTrendBuy, g_skipTrendSell, g_skipRSIBuy, g_skipRSISell,
                         (g_statusTime > 0 ? TimeToString(g_statusTime, TIME_SECONDS) : "-"), g_status));
   }
 
@@ -327,7 +350,8 @@ int OnInit()
       Log("ATTENTION : ce robot est réglé pour l'or (XAUUSD). Sur " + _Symbol + ", les distances en $ ne conviennent probablement pas.");
 
    g_hEMA = iMA(_Symbol, PERIOD_M1, InpTrendEMA, 0, MODE_EMA, PRICE_CLOSE);
-   if(g_hEMA == INVALID_HANDLE)
+   g_hRSI = iRSI(_Symbol, PERIOD_M1, 14, PRICE_CLOSE);
+   if(g_hEMA == INVALID_HANDLE || g_hRSI == INVALID_HANDLE)
      {
       Log("Impossible de créer l'EMA M1.");
       return INIT_FAILED;
@@ -366,6 +390,8 @@ void OnDeinit(const int reason)
    Comment("");
    if(g_hEMA != INVALID_HANDLE)
       IndicatorRelease(g_hEMA);
+   if(g_hRSI != INVALID_HANDLE)
+      IndicatorRelease(g_hRSI);
    Log("EA arrêté.");
   }
 
@@ -424,6 +450,22 @@ void OnTick()
      }
    g_lastMove  = ticks[nt - 1].bid - ticks[0].bid;
    g_lastTicks = nt;
+
+   //--- Compte chaque nouvelle poussée détectée (une fois, pas à chaque tick)
+   if(g_cntDay != today)
+     {
+      g_cntDay = today;
+      g_seenUp = 0; g_seenDn = 0; g_skipTrendBuy = 0; g_skipTrendSell = 0; g_skipRSIBuy = 0; g_skipRSISell = 0;
+     }
+   int pushNow = 0;
+   if(nt >= InpMinTicks && g_lastMove >= InpTriggerPrice)   pushNow = +1;
+   if(nt >= InpMinTicks && g_lastMove <= -InpTriggerPrice)  pushNow = -1;
+   bool newPush = (pushNow != 0 && pushNow != g_prevPush);
+   if(newPush)
+     {
+      if(pushNow > 0) g_seenUp++; else g_seenDn++;
+     }
+   g_prevPush = pushNow;
 
    //--- 4. Conditions d'entrée
    if(count >= InpMaxPositions)
@@ -486,10 +528,33 @@ void OnTick()
       bool dn = bid < ema[0] && ema[0] < ema[2];
       if((signal > 0 && !up) || (signal < 0 && !dn))
         {
+         if(newPush)
+           {
+            if(signal > 0) g_skipTrendBuy++; else g_skipTrendSell++;
+           }
          Refuse(StringFormat("%s contre la tendance M1 (EMA %d) : ignorée.", (signal > 0 ? "ACHAT" : "VENTE"), InpTrendEMA));
          return;
         }
       why += ", dans le sens de l'EMA M1";
+     }
+   if(InpMode == HFT_MOMENTUM && InpUseRSIFilter)
+     {
+      double rsi[];
+      ArraySetAsSeries(rsi, true);
+      if(CopyBuffer(g_hRSI, 0, 0, 1, rsi) == 1)
+        {
+         if((signal > 0 && rsi[0] >= InpRSIMax) || (signal < 0 && rsi[0] <= InpRSIMin))
+           {
+            if(newPush)
+              {
+               if(signal > 0) g_skipRSIBuy++; else g_skipRSISell++;
+              }
+            Refuse(StringFormat("%s ignorée : RSI M1 %.0f, mouvement déjà emballé (risque d'acheter le sommet / vendre le creux).",
+                                (signal > 0 ? "ACHAT" : "VENTE"), rsi[0]));
+            return;
+           }
+         why += StringFormat(", RSI M1 %.0f", rsi[0]);
+        }
      }
    if(count > 0 && signal != dir)
      {

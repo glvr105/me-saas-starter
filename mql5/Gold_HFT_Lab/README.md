@@ -26,6 +26,8 @@ Objectif 1,00 $ ≈ **+10 $**, stop 1,50 $ ≈ **-15 $** (avant spread et commis
 ## Le panneau en haut à gauche
 - Spread actuel, et le **mouvement mesuré sur les 5 dernières secondes** comparé au seuil : vous voyez en direct à quel point il est proche d'entrer.
 - Positions, résultat du jour, **nombre de trades, % gagnants, gain moyen et perte moyenne**.
+- **Achats et ventes séparés** : nombre, % gagnants, résultat net de chaque côté.
+- **Poussées vues** : combien de poussées haussières et baissières le robot a détectées, et combien il en a ignorées (contre la tendance, ou RSI emballé). Si les ventes sont rares, c'est visible ici : il voit les baisses, mais le filtre de tendance les écarte quand l'or monte.
 - **Dernière décision** et sa raison.
 
 ## Paramètres principaux
@@ -36,6 +38,7 @@ Objectif 1,00 $ ≈ **+10 $**, stop 1,50 $ ≈ **-15 $** (avant spread et commis
 | `InpTriggerPrice` | 0.50 | Mouvement minimum du prix dans la fenêtre. Plus bas = beaucoup plus de trades, plus de faux signaux |
 | `InpMinTicks` | 6 | Activité minimum (évite les mouvements « vides » sans échanges) |
 | `InpUseTrendFilter` | true | Mode Élan : seulement dans le sens de l'EMA 20 M1 |
+| `InpUseRSIFilter` / `InpRSIMax` / `InpRSIMin` | true / 75 / 25 | Mode Élan : pas d'achat si le RSI M1 est déjà au-dessus de 75 (emballement), pas de vente sous 25 |
 | `InpMaxSpreadPrice` | 0.40 | Pas d'entrée si le spread dépasse 0,40 $ |
 | `InpTPPrice` / `InpSLPrice` | 1.00 / 1.50 | Objectif / stop en $ sur le prix de l'or |
 | `InpBEStart` / `InpBELock` | 0.30 / 0.05 | Sécurisation : dès +0,30 $, stop à l'entrée + 0,05 $ (0 = désactivé) |
