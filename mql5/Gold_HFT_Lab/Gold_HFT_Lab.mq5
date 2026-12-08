@@ -14,7 +14,8 @@
 enum ENUM_HFT_MODE
   {
    HFT_MOMENTUM = 0,   // Élan : suivre l'accélération (acheter une poussée haussière)
-   HFT_FADE     = 1    // Contre-tendance : parier sur le retour (vendre une poussée haussière)
+   HFT_FADE     = 1,   // Contre-tendance : parier sur le retour (vendre une poussée haussière)
+   HFT_FLIP     = 2    // Retournement : suit la bougie (vend si elle baisse, achète si elle monte) et se retourne avec elle
   };
 
 //====================================================================
@@ -37,6 +38,14 @@ input double        InpRSIMax             = 75.0;    // Pas d'ACHAT si le RSI M1
 input double        InpRSIMin             = 25.0;    // Pas de VENTE si le RSI M1 (14) est en dessous
 input double        InpMaxSpreadPrice     = 0.40;    // Spread maximum (en $ sur le prix de l'or)
 
+input group "=== Mode Retournement (suivre la bougie en cours) ==="
+input ENUM_TIMEFRAMES InpFlipTF           = PERIOD_M1; // Bougie suivie
+input double        InpFlipTrigger        = 0.30;    // La bougie doit avoir bougé de X $ depuis son ouverture pour donner un sens
+input int           InpFlipMinSec         = 10;      // Délai minimum entre deux retournements (évite les allers-retours sur un tick)
+
+input group "=== Perte maximum par position ==="
+input double        InpMaxLossMoney       = 1.0;     // Perte max par position, en devise du compte (0 = désactivé). Le lot est réduit si besoin.
+
 input group "=== Sorties (en $ sur le prix de l'or : 1 $ = 10 $ de gain/perte pour 0,10 lot) ==="
 input double        InpTPPrice            = 1.20;    // Objectif (take profit)
 input double        InpSLPrice            = 0.80;    // Stop-loss
@@ -53,6 +62,8 @@ input bool          InpCompound           = false;   // Faire grossir le lot ave
 input double        InpCompoundBase       = 1000.0;  // Solde de référence pour InpLots
 input int           InpMaxPositions       = 3;       // Positions ouvertes max (toutes dans le même sens)
 input int           InpCooldownSec        = 5;       // Délai minimum entre deux entrées (secondes)
+input double        InpWinStreakMult      = 1.5;     // Après chaque trade gagnant : lot × X (1 = désactivé). Retour au lot de base après une perte.
+input double        InpMaxLotMult         = 3.0;     // Plafond : jamais plus de X fois le lot de base
 
 input group "=== Limites ==="
 input double        InpDailyTargetMoney   = 100.0;   // Objectif du jour : tout fermer et arrêter jusqu'au lendemain (0 = désactivé)
@@ -70,6 +81,8 @@ input int           InpEndHour            = 18;      // Heure serveur de fin
 CTrade   g_trade;
 int      g_hEMA = INVALID_HANDLE;
 int      g_hRSI = INVALID_HANDLE;
+int      g_consecWins = 0;          // gains d'affilée (pour augmenter le lot)
+datetime g_lastFlip = 0;
 //--- Compteurs du jour : ce que le robot a VU, pas seulement ce qu'il a tradé
 datetime g_cntDay = 0;
 int      g_prevPush = 0;
@@ -94,6 +107,7 @@ struct DayStats
    double sumWin;
    double sumLoss;
    int    consecLosses;
+   int    consecWins;
    datetime lastLoss;
    int    buys, buyWins;  double buyNet;     // positions ACHAT clôturées
    int    sells, sellWins; double sellNet;   // positions VENTE clôturées
@@ -139,6 +153,9 @@ double CurrentLots()
    double lots = InpLots;
    if(InpCompound && InpCompoundBase > 0.0)
       lots = InpLots * AccountInfoDouble(ACCOUNT_BALANCE) / InpCompoundBase;
+   //--- Lot qui grandit avec les gains d'affilée (jamais après une perte : ce n'est pas une martingale)
+   if(InpWinStreakMult > 1.0 && g_consecWins > 0)
+      lots *= MathMin(MathPow(InpWinStreakMult, g_consecWins), MathMax(InpMaxLotMult, 1.0));
    return NormalizeLot(lots);
   }
 
@@ -158,13 +175,13 @@ double MoneyForMove(const double move, const double lots)
 void GetDayStats(DayStats &s)
   {
    s.pnl = 0.0; s.trades = 0; s.wins = 0; s.losses = 0;
-   s.sumWin = 0.0; s.sumLoss = 0.0; s.consecLosses = 0; s.lastLoss = 0;
+   s.sumWin = 0.0; s.sumLoss = 0.0; s.consecLosses = 0; s.consecWins = 0; s.lastLoss = 0;
    s.buys = 0; s.buyWins = 0; s.buyNet = 0.0; s.sells = 0; s.sellWins = 0; s.sellNet = 0.0;
    datetime now = TimeCurrent();
    if(!HistorySelect(DayStart(now), now + 60))
       return;
    int total = HistoryDealsTotal();
-   bool streakOpen = true;
+   bool streakOpen = true, winStreakOpen = true;
    for(int i = total - 1; i >= 0; i--)          // du plus récent au plus ancien
      {
       ulong d = HistoryDealGetTicket(i);
@@ -188,11 +205,14 @@ void GetDayStats(DayStats &s)
          s.wins++;
          s.sumWin += res;
          streakOpen = false;
+         if(winStreakOpen)
+            s.consecWins++;
         }
       else
         {
          s.losses++;
          s.sumLoss += res;
+         winStreakOpen = false;
          if(s.lastLoss == 0)
             s.lastLoss = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
          if(streakOpen)
@@ -253,6 +273,12 @@ void ManagePositions()
       double profit = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       long   age    = (long)(TimeCurrent() - (datetime)PositionGetInteger(POSITION_TIME));
 
+      if(InpMaxLossMoney > 0.0 && profit <= -InpMaxLossMoney)
+        {
+         if(g_trade.PositionClose(t))
+            Log(StringFormat("Perte max atteinte : position fermée à %.2f (limite -%.2f).", profit, InpMaxLossMoney));
+         continue;
+        }
       if(InpCloseMoney > 0.0 && profit >= InpCloseMoney)
         {
          if(g_trade.PositionClose(t))
@@ -314,7 +340,7 @@ void ShowStatus()
                         "Achats : %d (%.0f %% gagnants, net %.2f) | Ventes : %d (%.0f %% gagnants, net %.2f)\n"
                         "Poussées vues : %d haussières, %d baissières | ignorées contre la tendance : %d achats, %d ventes | ignorées (RSI emballé) : %d achats, %d ventes\n"
                         "Dernière décision (%s) : %s",
-                        _Symbol, (InpMode == HFT_MOMENTUM ? "Élan" : "Contre-tendance"), CurrentLots(),
+                        _Symbol, (InpMode == HFT_MOMENTUM ? "Élan" : (InpMode == HFT_FADE ? "Contre-tendance" : "Retournement (suit la bougie)")), CurrentLots(),
                         (algo ? "OUI" : "NON (bouton Algo Trading !)"), TimeToString(TimeCurrent(), TIME_SECONDS),
                         ask - bid, InpMaxSpreadPrice, InpWindowSec, g_lastMove, g_lastTicks, InpTriggerPrice,
                         n, InpMaxPositions, floating, cur,
@@ -396,6 +422,181 @@ void OnDeinit(const int reason)
   }
 
 //====================================================================
+//              OUVERTURE D'UNE POSITION (tous les modes)
+//====================================================================
+//--- Stop et lot pour que la perte au stop ne dépasse pas InpMaxLossMoney
+bool StopAndLots(const double spread, double &slDist, double &lots, string &note)
+  {
+   double minDist = MathMax((double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL),
+                            (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL)) * _Point;
+   lots   = CurrentLots();
+   slDist = InpSLPrice;
+   note   = "";
+   if(InpMaxLossMoney > 0.0)
+     {
+      double perUnit = MoneyForMove(1.0, 1.0);     // gain/perte pour 1 $ de mouvement et 1 lot
+      if(perUnit <= 0.0)
+        {
+         note = "valeur du lot inconnue";
+         return false;
+        }
+      double room = 2.0 * spread + minDist;        // le stop doit laisser au moins 2 spreads de marge
+      double d = InpMaxLossMoney / (lots * perUnit);
+      if(d < room)
+        {
+         double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP), mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+         if(st <= 0.0) st = 0.01;
+         double fit = MathFloor(InpMaxLossMoney / (room * perUnit) / st + 1e-9) * st;
+         if(fit < mn)
+           {
+            note = StringFormat("même au lot minimum (%.2f), une perte de %.2f max laisse un stop de %.2f $, plus petit que 2 spreads (%.2f $). Augmentez InpMaxLossMoney.",
+                                mn, InpMaxLossMoney, InpMaxLossMoney / (mn * perUnit), 2.0 * spread);
+            return false;
+           }
+         note = StringFormat("lot réduit de %.2f à %.2f pour ne pas perdre plus de %.2f", lots, fit, InpMaxLossMoney);
+         lots = NormalizeDouble(fit, 2);
+         d = InpMaxLossMoney / (lots * perUnit);
+        }
+      slDist = MathMin(InpSLPrice, d);
+     }
+   if(slDist <= minDist + spread || InpTPPrice <= minDist)
+     {
+      note = StringFormat("stop/objectif trop proches pour le courtier (distance minimale %.2f $ + spread %.2f $)", minDist, spread);
+      return false;
+     }
+   return true;
+  }
+
+bool OpenTrade(const int signal, const string why)
+  {
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double slDist, lots;
+   string note;
+   if(!StopAndLots(ask - bid, slDist, lots, note))
+     {
+      Refuse(note + ".");
+      return false;
+     }
+   double entry = (signal > 0) ? ask : bid;
+   double sl = NormalizePrice(signal > 0 ? entry - slDist : entry + slDist);
+   double tp = NormalizePrice(signal > 0 ? entry + InpTPPrice : entry - InpTPPrice);
+
+   //--- Marge (on garde au moins la moitié de la marge libre)
+   double margin = 0.0;
+   if(!OrderCalcMargin(signal > 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, lots, entry, margin) ||
+      margin > 0.5 * AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+     {
+      Refuse(StringFormat("marge insuffisante : %.2f demandés, marge libre %.2f. Baissez InpLots.",
+                          margin, AccountInfoDouble(ACCOUNT_MARGIN_FREE)));
+      return false;
+     }
+   bool ok = (signal > 0) ? g_trade.Buy(lots, _Symbol, 0.0, sl, tp, "GoldHFT")
+                          : g_trade.Sell(lots, _Symbol, 0.0, sl, tp, "GoldHFT");
+   g_lastEntry = TimeCurrent();
+   if(!ok)
+     {
+      Log(StringFormat("Ordre refusé (code %u : %s)", g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription()));
+      return false;
+     }
+   double fill = g_trade.ResultPrice();
+   g_status = StringFormat("%s %.2f lot : %s", (signal > 0 ? "ACHAT" : "VENTE"), lots, why);
+   g_statusTime = TimeCurrent();
+   Log(StringFormat("%s %.2f lot à %.2f (demandé %.2f, glissement %+.2f $) | SL %.2f (perte max ≈ %.2f) | TP %.2f | %s%s",
+                    (signal > 0 ? "ACHAT" : "VENTE"), lots, fill, entry, (fill > 0.0 ? (signal > 0 ? fill - entry : entry - fill) : 0.0),
+                    sl, MoneyForMove(slDist, lots), tp, why, (note != "" ? " | " + note : "")));
+   return true;
+  }
+
+//====================================================================
+//     MODE RETOURNEMENT : suivre la bougie en cours et se retourner avec elle
+//====================================================================
+void FlipTick(const int count, const int dir, const DayStats &s)
+  {
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double o = iOpen(_Symbol, InpFlipTF, 0);
+   if(o <= 0.0)
+      return;
+   double move = bid - o;
+   g_lastMove  = move;
+   int cdir = (move >= InpFlipTrigger) ? +1 : (move <= -InpFlipTrigger ? -1 : 0);
+   string sens = (cdir > 0) ? "en HAUSSE" : "en BAISSE";
+   if(cdir == 0)
+     {
+      g_status = StringFormat("bougie %s sans direction nette (%+.2f $, seuil %.2f) : on garde ce qu'on a",
+                              EnumToString(InpFlipTF), move, InpFlipTrigger);
+      g_statusTime = TimeCurrent();
+      return;
+     }
+
+   //--- La bougie part dans l'autre sens : on coupe tout et on se retourne
+   int n = count;
+   if(n > 0 && cdir != dir)
+     {
+      if(TimeCurrent() - g_lastFlip < InpFlipMinSec)
+         return;
+      CloseAll(StringFormat("RETOURNEMENT : la bougie part %s (%+.2f $), on coupe les %s pour limiter la perte",
+                            sens, move, (dir > 0 ? "achats" : "ventes")));
+      g_lastFlip = TimeCurrent();
+      n = 0;
+     }
+
+   //--- Conditions communes
+   if(ask - bid > InpMaxSpreadPrice)
+     {
+      Refuse(StringFormat("spread %.2f $ > max %.2f $.", ask - bid, InpMaxSpreadPrice));
+      return;
+     }
+   if(InpUseHours)
+     {
+      MqlDateTime dt;
+      TimeToStruct(TimeCurrent(), dt);
+      if(dt.hour < InpStartHour || dt.hour >= InpEndHour)
+        {
+         Refuse(StringFormat("hors des heures choisies (%dh-%dh serveur).", InpStartHour, InpEndHour));
+         return;
+        }
+     }
+   if(InpMaxTradesPerDay > 0 && s.trades >= InpMaxTradesPerDay)
+     {
+      Refuse("nombre max de trades du jour atteint.");
+      return;
+     }
+   if(InpMaxConsecLosses > 0 && s.consecLosses >= InpMaxConsecLosses &&
+      TimeCurrent() - s.lastLoss < (long)InpPauseMinutes * 60)
+     {
+      Refuse(StringFormat("%d pertes d'affilée : pause jusqu'à %s.", s.consecLosses,
+                          TimeToString(s.lastLoss + InpPauseMinutes * 60, TIME_MINUTES)));
+      return;
+     }
+
+   string why = StringFormat("bougie %s %s de %+.2f $ depuis son ouverture", EnumToString(InpFlipTF), sens, move);
+   if(n == 0)
+     {
+      if(OpenTrade(cdir, why))
+         g_lastFlip = TimeCurrent();
+      return;
+     }
+
+   //--- Même sens : ajouter une position seulement si TOUTES les positions ouvertes sont en gain
+   if(n >= InpMaxPositions || TimeCurrent() - g_lastEntry < InpCooldownSec)
+      return;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(PositionGetDouble(POSITION_PROFIT) <= 0.0)
+        {
+         g_status = "ajout refusé : une position n'est pas encore en gain (jamais d'ajout en perte)";
+         g_statusTime = TimeCurrent();
+         return;
+        }
+     }
+   OpenTrade(cdir, why + StringFormat(", ajout n°%d (positions précédentes en gain)", n + 1));
+  }
+
+//====================================================================
 void OnTick()
   {
    MqlTick tk;
@@ -410,6 +611,7 @@ void OnTick()
    int count = MyPositions(dir, floating);
    DayStats s;
    GetDayStats(s);
+   g_consecWins = s.consecWins;
    datetime today = DayStart(TimeCurrent());
 
    //--- 2. Objectif et stop du jour (résultat clôturé + en cours)
@@ -435,6 +637,13 @@ void OnTick()
       g_stopWhy = StringFormat("STOP DU JOUR (%.2f, limite -%.1f %%).", s.pnl + floating, InpDailyLossPct);
       Log(g_stopWhy);
       CloseAll(g_stopWhy);
+      return;
+     }
+
+   //--- Mode Retournement : logique dédiée
+   if(InpMode == HFT_FLIP)
+     {
+      FlipTick(count, dir, s);
       return;
      }
 
@@ -562,44 +771,7 @@ void OnTick()
       return;
      }
 
-   //--- 6. Stop, objectif, distance minimale du courtier
-   double minDist = MathMax((double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL),
-                            (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL)) * _Point;
-   if(InpSLPrice <= minDist + spread || InpTPPrice <= minDist)
-     {
-      Refuse(StringFormat("stop/objectif trop proches pour le courtier (distance minimale %.2f $ + spread %.2f $).", minDist, spread));
-      return;
-     }
-   double entry = (signal > 0) ? ask : bid;
-   double sl = NormalizePrice(signal > 0 ? entry - InpSLPrice : entry + InpSLPrice);
-   double tp = NormalizePrice(signal > 0 ? entry + InpTPPrice : entry - InpTPPrice);
-   double lots = CurrentLots();
-
-   //--- 7. Marge (on garde au moins la moitié de la marge libre)
-   double margin = 0.0;
-   if(!OrderCalcMargin(signal > 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, lots, entry, margin) ||
-      margin > 0.5 * AccountInfoDouble(ACCOUNT_MARGIN_FREE))
-     {
-      Refuse(StringFormat("marge insuffisante : %.2f demandés, marge libre %.2f. Baissez InpLots.",
-                          margin, AccountInfoDouble(ACCOUNT_MARGIN_FREE)));
-      return;
-     }
-
-   //--- 8. Envoi
-   bool ok = (signal > 0) ? g_trade.Buy(lots, _Symbol, 0.0, sl, tp, "GoldHFT")
-                          : g_trade.Sell(lots, _Symbol, 0.0, sl, tp, "GoldHFT");
-   g_lastEntry = TimeCurrent();
-   if(!ok)
-     {
-      Log(StringFormat("Ordre refusé (code %u : %s)", g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription()));
-      return;
-     }
-   double fill = g_trade.ResultPrice();
-   g_status = StringFormat("%s %.2f lot : %s", (signal > 0 ? "ACHAT" : "VENTE"), lots, why);
-   g_statusTime = TimeCurrent();
-   Log(StringFormat("%s %.2f lot à %.2f (demandé %.2f, glissement %+.2f $) | SL %.2f | TP %.2f | %s",
-                    (signal > 0 ? "ACHAT" : "VENTE"), lots, fill, entry, (fill > 0.0 ? (signal > 0 ? fill - entry : entry - fill) : 0.0),
-                    sl, tp, why));
+   OpenTrade(signal, why);
   }
 
 //--- Journal du résultat de chaque clôture

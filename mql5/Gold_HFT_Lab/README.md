@@ -22,10 +22,25 @@ Objectif 1,20 $ ≈ **+12 $**, stop 0,80 $ ≈ **-8 $** (avant spread et commiss
 **Le chiffre qui compte : le résultat moyen par trade** (affiché sur le panneau). Exemple réel du premier essai de nuit : 69 % de gagnants, mais gain moyen 6,18 et perte moyenne 14,90, soit **-0,36 par trade**. Un fort pourcentage de gagnants ne suffit pas si les pertes sont 2,4 fois plus grosses que les gains.
 
 ## Installation
-1. Copier `Gold_HFT_Lab.mq5` dans `MQL5/Experts/` et `Gold_HFT_Lab_XAU_demo.set` dans `MQL5/Presets/` (Fichier → Ouvrir le dossier des données).
+1. Copier `Gold_HFT_Lab.mq5` dans `MQL5/Experts/` et les fichiers `.set` dans `MQL5/Presets/` (Fichier → Ouvrir le dossier des données).
 2. Ouvrir le `.mq5` dans MetaEditor, compiler (F7).
 3. Glisser le robot sur un graphique **XAUUSD** (n'importe quelle unité de temps). Onglet Paramètres → **Charger** → `Gold_HFT_Lab_XAU_demo.set`.
 4. Bouton **Algo Trading** vert.
+
+## Mode Retournement (`InpMode = Retournement`, fichier `Gold_HFT_Lab_XAU_retournement.set`)
+1. Le robot suit la **bougie M1 en cours** : dès qu'elle a baissé de **0,30 $** depuis son ouverture, il **vend** ; dès qu'elle a monté de 0,30 $, il **achète**.
+2. **Si la bougie change de sens** (par exemple, il a acheté et elle part en baisse de 0,30 $), il **ferme toutes les positions** et **ouvre aussitôt dans l'autre sens**. Au moins 10 secondes entre deux retournements, pour ne pas faire des allers-retours sur un seul tick.
+3. **Plusieurs positions** : il ajoute une position (jusqu'à 3) toutes les 10 secondes tant que la bougie continue dans le même sens, **seulement si toutes les positions ouvertes sont déjà en gain**. Jamais d'ajout sur une position perdante.
+4. Sorties : objectif 1,00 $, stop suiveur dès +0,60 $, fermeture après 5 minutes au plus.
+
+## Perte maximum par position (`InpMaxLossMoney = 1`, tous les modes)
+- Le stop de chaque position est placé pour que la perte ne dépasse pas **1 $** (devise du compte), et le robot ferme aussi lui-même toute position qui atteint -1 $.
+- **Conséquence importante :** sur l'or, 1 $ de perte avec 0,02 lot = un stop à 0,50 $ du prix ; avec 0,05 lot = un stop à 0,20 $, **plus petit que le spread** (0,15 à 0,40 $). Le robot **réduit donc le lot automatiquement** pour garder un stop d'au moins 2 spreads. Si même le lot minimum ne suffit pas, il n'entre pas et le dit.
+- En cas de mouvement très brutal, le stop peut être exécuté un peu plus loin : la perte peut alors dépasser légèrement 1 $.
+
+## Lot qui grandit avec les gains (`InpWinStreakMult = 1.5`, `InpMaxLotMult = 3`)
+- Après chaque trade gagnant, le lot suivant est multiplié par 1,5 (plafonné à 3 fois le lot de base). **Après une perte, retour au lot de base.** C'est l'inverse d'une martingale : on mise plus seulement quand on gagne.
+- Avec la perte max à 1 $, un lot plus gros oblige à un stop plus serré : la limite de 1 $ reste prioritaire et peut réduire le lot.
 
 ## Le panneau en haut à gauche
 - Spread actuel, et le **mouvement mesuré sur les 5 dernières secondes** comparé au seuil : vous voyez en direct à quel point il est proche d'entrer.
@@ -37,7 +52,7 @@ Objectif 1,20 $ ≈ **+12 $**, stop 0,80 $ ≈ **-8 $** (avant spread et commiss
 ## Paramètres principaux
 | Paramètre | Défaut | Rôle |
 |---|---|---|
-| `InpMode` | Élan | Élan = suivre la poussée ; Contre-tendance = parier sur le retour |
+| `InpMode` | Élan | Élan = suivre la poussée ; Contre-tendance = parier sur le retour ; Retournement = suivre la bougie et se retourner avec elle |
 | `InpWindowSec` | 5 | Fenêtre d'observation en secondes |
 | `InpTriggerPrice` | 0.50 | Mouvement minimum du prix dans la fenêtre. Plus bas = beaucoup plus de trades, plus de faux signaux |
 | `InpMinTicks` | 6 | Activité minimum (évite les mouvements « vides » sans échanges) |
